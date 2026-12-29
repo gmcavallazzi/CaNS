@@ -3,7 +3,7 @@ ng(1:3) = 256, 256, 112
 l(1:3) = 16., 16., 6.
 gtype = 2, gr = 1.5168380776
 cfl = 0.95, dtmax = 1.e5, dt_f = -1.
-visci = 920.
+visci = 777.
 inivel = 'hcl'
 is_wallturb = T
 nstep = 100000000, time_max = 280., tw_max = 0.1
@@ -34,7 +34,7 @@ cudecomp_h_comm_backend = 0, cudecomp_is_h_enable_nccl = T, cudecomp_is_h_enable
 is_obstacles = T
 obst_type = 'cubes'
 obst_h = 1., obst_n(1:2) = 8, 8, obst_layout = 'staggered'
-obst_niter = 2
+obst_niter = 1
 /
 
 &statistics
@@ -48,7 +48,7 @@ sgs_prt = 0.9
 
 &scalar
 iniscal(:)             = 'zer'
-alphai(:)              = 2101.28
+alphai(:)              = 1774.67
 cbcscal(0:1,1:3,:)     = 'P','P',  'P','P',  'N','N'
 bcscal(0:1,1:3,:)      =  0.,0. ,   0.,0. ,   0.,0.
 /
@@ -56,6 +56,7 @@ bcscal(0:1,1:3,:)      =  0.,0. ,   0.,0. ,   0.,0.
 ! dispersion from an area source in a staggered array of cubes, as in the uniform-height case of
 ! Boppana, Xie & Castro, Boundary-Layer Meteorol. 135, 433-454 (2010); lengths in cube heights and
 ! velocities in friction velocities; the coordinates (x,y) of the paper map to (x+6.5, y+7.5):
+! (`visci` gives a Reynolds number of about 2300 based on the cube height and the mean velocity at that height)
 !  - source 1 holds the scalar at 1 on the patch -4 <= x,y <= 4 of the ground;
 !  - sources 2-5 remove the scalar over one cube height from the inlet plane of the paper (x = -5.5),
 !    with a rate that increases along the flow, so that the plume does not re-enter the periodic domain
