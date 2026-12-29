@@ -26,19 +26,23 @@ module mod_sgs
   ! the SGS term is integrated explicitly in time, also when the molecular
   ! diffusion is integrated implicitly.
   !
+  ! transported scalars gain the divergence of the SGS flux, (nu_t/Pr_t)*ds/dx_i,
+  ! with a constant turbulent Prandtl (or Schmidt) number.
+  !
   use mpi
   use mod_common_mpi, only: myid,ierr
   use mod_obstacles , only: psi
   use mod_types
   implicit none
   private
-  public is_les,read_sgs_input,init_sgs,cmpt_nut,sgs_diff,sgs_dtmax,nut
+  public is_les,read_sgs_input,init_sgs,cmpt_nut,sgs_diff,sgs_scal,sgs_dtmax,nut
   !
   integer, parameter :: SGS_SMAGORINSKY = 1, SGS_WALE = 2, SGS_VREMAN = 3, SGS_CONSTANT = 4
   !
   logical           , protected :: is_les    = .false.
   character(len=100), protected :: sgs_model = 'wale' ! wale | vreman | smagorinsky | constant
   real(rp)          , protected :: sgs_coeff = -1.    ! model coefficient; negative -> default value of the model
+  real(rp)          , protected :: sgs_prt   = 0.7    ! turbulent Prandtl/Schmidt number of the transported scalars
   !
   integer :: isgs_model
   character(len=1), dimension(0:1,3) :: cbcnut
@@ -51,7 +55,7 @@ module mod_sgs
     character(len=255)  :: input_file
     character(len=1024) :: c_iomsg
     integer :: iunit,ierr_io
-    namelist /les/ is_les,sgs_model,sgs_coeff
+    namelist /les/ is_les,sgs_model,sgs_coeff,sgs_prt
     !
     input_file = 'input.nml'
     if(command_argument_count() == 1) call get_command_argument(1,input_file)
@@ -284,26 +288,64 @@ module mod_sgs
     end do
   end subroutine sgs_diff
   !
-  subroutine sgs_dtmax(n,nh_g,dli,dzfi,visc,is_impdiff,is_impdiff_1d,dtmax,nut_max)
+  subroutine sgs_scal(n,nh_s,nh_g,dli,dzci,dzfi,s,dsdt)
+    !
+    ! adds the divergence of the SGS flux of a scalar; the eddy diffusivity
+    ! vanishes at the faces of the solid cells
+    !
+    implicit none
+    integer , intent(in   ), dimension(3) :: n
+    integer , intent(in   )               :: nh_s,nh_g
+    real(rp), intent(in   ), dimension(3) :: dli
+    real(rp), intent(in   ), dimension(1-nh_g:) :: dzci,dzfi
+    real(rp), intent(in   ), dimension(1-nh_s:,1-nh_s:,1-nh_s:) :: s
+    real(rp), intent(inout), dimension(:,:,:) :: dsdt
+    real(rp) :: dxi,dyi,prti,gxp,gxm,gyp,gym,gzp,gzm
+    integer  :: i,j,k
+    !
+    dxi  = dli(1)
+    dyi  = dli(2)
+    prti = 0.5_rp/sgs_prt
+    !$acc parallel loop collapse(3) default(present) private(gxp,gxm,gyp,gym,gzp,gzm) async(1)
+    !$OMP PARALLEL DO   COLLAPSE(3) DEFAULT(shared)  PRIVATE(gxp,gxm,gyp,gym,gzp,gzm)
+    do k=1,n(3)
+      do j=1,n(2)
+        do i=1,n(1)
+          gxp = (1._rp-max(psi(i,j,k),psi(i+1,j,k)))*(nut(i,j,k)+nut(i+1,j,k))*(s(i+1,j,k)-s(i,j,k))*dxi
+          gxm = (1._rp-max(psi(i,j,k),psi(i-1,j,k)))*(nut(i,j,k)+nut(i-1,j,k))*(s(i,j,k)-s(i-1,j,k))*dxi
+          gyp = (1._rp-max(psi(i,j,k),psi(i,j+1,k)))*(nut(i,j,k)+nut(i,j+1,k))*(s(i,j+1,k)-s(i,j,k))*dyi
+          gym = (1._rp-max(psi(i,j,k),psi(i,j-1,k)))*(nut(i,j,k)+nut(i,j-1,k))*(s(i,j,k)-s(i,j-1,k))*dyi
+          gzp = (1._rp-max(psi(i,j,k),psi(i,j,k+1)))*(nut(i,j,k)+nut(i,j,k+1))*(s(i,j,k+1)-s(i,j,k))*dzci(k  )
+          gzm = (1._rp-max(psi(i,j,k),psi(i,j,k-1)))*(nut(i,j,k)+nut(i,j,k-1))*(s(i,j,k)-s(i,j,k-1))*dzci(k-1)
+          dsdt(i,j,k) = dsdt(i,j,k) + prti*(dxi*(gxp-gxm) + dyi*(gyp-gym) + dzfi(k)*(gzp-gzm))
+        end do
+      end do
+    end do
+  end subroutine sgs_scal
+  !
+  subroutine sgs_dtmax(n,nh_g,dli,dzfi,visc,alpha,is_impdiff,is_impdiff_1d,dtmax,nut_max)
     !
     ! maximum time step allowed by the explicit integration of the SGS diffusion,
-    ! and of the part of the molecular diffusion that is not integrated implicitly
+    ! and of the part of the molecular diffusion that is not integrated implicitly;
+    ! `alpha` is the largest diffusivity of the transported scalars (zero if none)
     !
     implicit none
     integer , intent(in ), dimension(3) :: n
     integer , intent(in )               :: nh_g
     real(rp), intent(in ), dimension(3) :: dli
     real(rp), intent(in ), dimension(1-nh_g:) :: dzfi
-    real(rp), intent(in )               :: visc
+    real(rp), intent(in )               :: visc,alpha
     logical , intent(in )               :: is_impdiff,is_impdiff_1d
     real(rp), intent(out)               :: dtmax,nut_max
-    real(rp) :: dti,dxi2,dyi2,visc_xy,visc_z
+    real(rp) :: dti,dxi2,dyi2,visc_xy,visc_z,fac
     integer  :: i,j,k
     !
     dxi2 = dli(1)**2
     dyi2 = dli(2)**2
-    visc_xy = visc
-    visc_z  = visc
+    visc_xy = max(visc,alpha)
+    visc_z  = max(visc,alpha)
+    fac     = 1.
+    if(alpha > 0.) fac = max(1._rp,1._rp/sgs_prt)
     if(is_impdiff) visc_z = 0.
     if(is_impdiff .and. .not.is_impdiff_1d) visc_xy = 0.
     dti     = 0.
@@ -314,7 +356,7 @@ module mod_sgs
     do k=1,n(3)
       do j=1,n(2)
         do i=1,n(1)
-          dti     = max(dti,(visc_xy+nut(i,j,k))*(dxi2+dyi2)+(visc_z+nut(i,j,k))*dzfi(k)**2)
+          dti     = max(dti,(visc_xy+fac*nut(i,j,k))*(dxi2+dyi2)+(visc_z+fac*nut(i,j,k))*dzfi(k)**2)
           nut_max = max(nut_max,nut(i,j,k))
         end do
       end do

@@ -7,7 +7,9 @@
 module mod_stats
   !
   ! run-time averages of the velocity, pressure, and velocity products, kept as
-  ! three-dimensional fields at the cell centers
+  ! three-dimensional fields at the cell centers; for each transported scalar,
+  ! the averages of the scalar, its square, and its products with the velocity
+  ! (`s_NNN`, `ss_NNN`, `us_NNN`, `vs_NNN`, `ws_NNN`) are kept too
   !
   ! in flows that are not homogeneous along the directions of a plane (e.g., the
   ! flow between obstacles), a plane average is not a Reynolds average. keeping
@@ -27,10 +29,11 @@ module mod_stats
   use mod_types
   implicit none
   private
-  public is_stats,read_stats_input,init_stats,stats_sample,stats_save,is_stats_due
+  public is_stats,read_stats_input,init_stats,stats_sample,stats_sample_scal,stats_save,is_stats_due
   !
-  integer, parameter :: nstats = 10
-  character(len=2), parameter, dimension(nstats) :: c_stats = ['u ','v ','w ','p ','uu','vv','ww','uv','uw','vw']
+  integer, parameter :: nstats_vel = 10, nstats_scal = 5
+  integer :: nstats
+  character(len=6), allocatable, dimension(:) :: c_stats
   !
   logical , protected :: is_stats = .false.
   integer , protected :: istats   = 10 ! sampling interval, in time steps
@@ -68,7 +71,7 @@ module mod_stats
     is_stats_due = is_stats .and. time >= tstats .and. mod(istep,istats) == 0
   end function is_stats_due
   !
-  subroutine init_stats(restart,datadir,io_ext,ng,nh_g,lo,hi)
+  subroutine init_stats(restart,datadir,io_ext,ng,nh_g,lo,hi,nscal)
     !
     ! allocates the averages, and loads them when restarting, if they were saved
     !
@@ -77,13 +80,23 @@ module mod_stats
     logical         , intent(in) :: restart
     character(len=*), intent(in) :: datadir,io_ext
     integer         , intent(in), dimension(3) :: ng,lo,hi
-    integer         , intent(in) :: nh_g
+    integer         , intent(in) :: nh_g,nscal
     integer , dimension(3) :: n
     real(rp), pointer, contiguous, dimension(:,:,:) :: s
     real(rp) :: time_s
     logical  :: is_file
-    integer  :: is
+    integer  :: is,iscal
+    character(len=3) :: scalnum
     !
+    nstats = nstats_vel + nstats_scal*nscal
+    allocate(c_stats(nstats))
+    c_stats(1:nstats_vel) = [character(len=6) :: 'u','v','w','p','uu','vv','ww','uv','uw','vw']
+    do iscal=1,nscal
+      write(scalnum,'(i3.3)') iscal
+      is = nstats_vel + nstats_scal*(iscal-1)
+      c_stats(is+1:is+nstats_scal) = [character(len=6) :: 's_'//scalnum,'ss_'//scalnum,'us_'//scalnum, &
+                                                          'vs_'//scalnum,'ws_'//scalnum]
+    end do
     n(:) = hi(:)-lo(:)+1
     allocate(stats(n(1),n(2),n(3),nstats))
     stats(:,:,:,:) = 0.
@@ -147,6 +160,41 @@ module mod_stats
       end do
     end do
   end subroutine stats_sample
+  !
+  subroutine stats_sample_scal(iscal,n,nh_v,nh_s,u,v,w,s)
+    !
+    ! adds a sample to the running averages of scalar `iscal`;
+    ! to be called after `stats_sample`, which counts the samples
+    !
+    implicit none
+    integer , intent(in)               :: iscal
+    integer , intent(in), dimension(3) :: n
+    integer , intent(in)               :: nh_v,nh_s
+    real(rp), intent(in), dimension(1-nh_v:,1-nh_v:,1-nh_v:) :: u,v,w
+    real(rp), intent(in), dimension(1-nh_s:,1-nh_s:,1-nh_s:) :: s
+    real(rp) :: uc,vc,wc,sc,fac
+    integer  :: i,j,k,is
+    !
+    fac = 1._rp/nsamples
+    is  = nstats_vel + nstats_scal*(iscal-1)
+    !$acc parallel loop collapse(3) default(present) private(uc,vc,wc,sc) async(1)
+    !$OMP PARALLEL DO   COLLAPSE(3) DEFAULT(shared)  PRIVATE(uc,vc,wc,sc)
+    do k=1,n(3)
+      do j=1,n(2)
+        do i=1,n(1)
+          uc = 0.5_rp*(u(i,j,k)+u(i-1,j,k))
+          vc = 0.5_rp*(v(i,j,k)+v(i,j-1,k))
+          wc = 0.5_rp*(w(i,j,k)+w(i,j,k-1))
+          sc = s(i,j,k)
+          stats(i,j,k,is+1) = stats(i,j,k,is+1) + fac*(sc    -stats(i,j,k,is+1))
+          stats(i,j,k,is+2) = stats(i,j,k,is+2) + fac*(sc*sc -stats(i,j,k,is+2))
+          stats(i,j,k,is+3) = stats(i,j,k,is+3) + fac*(uc*sc -stats(i,j,k,is+3))
+          stats(i,j,k,is+4) = stats(i,j,k,is+4) + fac*(vc*sc -stats(i,j,k,is+4))
+          stats(i,j,k,is+5) = stats(i,j,k,is+5) + fac*(wc*sc -stats(i,j,k,is+5))
+        end do
+      end do
+    end do
+  end subroutine stats_sample_scal
   !
   subroutine stats_save(datadir,io_ext,ng,nh_g,lo,hi,time,x_g,y_g,z_g)
     !

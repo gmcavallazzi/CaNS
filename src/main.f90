@@ -74,9 +74,10 @@ program cans
                                  obst_enforce,obst_leak,obst_forces,obst_force_total,init_obstacles_none
   use mod_sanity         , only: test_sanity_input,test_sanity_solver
   use mod_scal           , only: scalar,initialize_scalars,bulk_forcing_s
+  use mod_sources        , only: nsources,read_sources_input,init_sources,add_sources
   use mod_sgs            , only: is_les,read_sgs_input,init_sgs,cmpt_nut,sgs_dtmax
   use mod_solve_helmholtz, only: solve_helmholtz,rhs_bound
-  use mod_stats          , only: is_stats,read_stats_input,init_stats,stats_sample,stats_save,is_stats_due
+  use mod_stats          , only: is_stats,read_stats_input,init_stats,stats_sample,stats_sample_scal,stats_save,is_stats_due
 #if !defined(_OPENACC)
   use mod_solver         , only: solver
 #else
@@ -174,6 +175,7 @@ program cans
   call read_input(myid)
   call read_obstacles_input()
   call read_stats_input()
+  call read_sources_input()
   call read_sgs_input()
   call read_wmodel_input()
   !
@@ -322,7 +324,8 @@ program cans
     call init_obstacles(ng,lo,hi,l,dl,zc_g,zf_g,dzc_g,dzf_g,nh_g,[(cbcpre(0,k)//cbcpre(1,k) == 'PP',k=1,3)], &
                         is_impdiff.or.is_bulk_forcing_wall_shear)
   end if
-  if((is_les.or.is_wall_model).and..not.is_obstacles) call init_obstacles_none(n)
+  if((is_les.or.is_wall_model.or.nsources > 0).and..not.is_obstacles) call init_obstacles_none(n)
+  if(nsources > 0) call init_sources(nscal,lo,hi,dl,zc_g,dzf_g,nh_g)
   if(is_les) call init_sgs(n,cbcvel)
   if(is_wall_model) call init_wmodel(nh_g,dl,dzf_g,ng,cbcvel,is_bound,is_impdiff)
   !
@@ -443,7 +446,7 @@ program cans
     end if
   end if
   !$acc enter data copyin(u,v,w,p,pp,dudtrko,dvdtrko,dwdtrko)
-  if(is_stats) call init_stats(restart,datadir,io_ext,ng,nh_g,lo,hi)
+  if(is_stats) call init_stats(restart,datadir,io_ext,ng,nh_g,lo,hi,nscal)
   if(is_obstacles.and..not.restart) call obst_enforce(n,nh_v,nh_g,dli,dzci,dzfi,u,v,w)
   call bounduvw(cbcvel,n,nh_v,nh_g,bcvel,nb,is_bound,dl,dzc,dzf,u,v,w,restart)
   call boundp(cbcpre,n,nh_p,nh_g,bcpre,nb,is_bound,dl,dzc,p,1)
@@ -475,7 +478,7 @@ program cans
   call chkdt(n,nh_v,nh_g,dl,dzci,dzfi,visc,alpha_max,u,v,w,dt_cfl)
   if(is_les) then
     call cmpt_nut(n,nh_v,nh_g,dl,dli,dzc,dzf,dzci,nb,is_bound,u,v,w)
-    call sgs_dtmax(n,nh_g,dli,dzfi,visc,is_impdiff,is_impdiff_1d,dt_sgs,nut_max)
+    call sgs_dtmax(n,nh_g,dli,dzfi,visc,merge(alpha_max,0._rp,nscal > 0),is_impdiff,is_impdiff_1d,dt_sgs,nut_max)
     dt_cfl = min(dt_cfl,dt_sgs)
   end if
   dt = merge(dt_f,min(cfl*dt_cfl,dtmax),dt_f > 0.)
@@ -508,6 +511,7 @@ program cans
         s => scalars(iscal)
         call rk_scal(rkcoeff(:,irk),n,nh_v,nh_s,nh_g,dli,l,dzci,dzfi,grid_vol_ratio_f,s%alpha,dt,is_bound,u,v,w, &
                      s%is_forced,s%scalf,s%source,s%fluxo,s%dsdtrko,s%val,s%f)
+        if(nsources > 0) call add_sources(iscal,dtrk,nh_s,s%val)
         call bulk_forcing_s(n,nh_s,s%is_forced,s%f,s%val)
         fs(iscal) = fs(iscal) + s%f
         if(is_impdiff) then
@@ -554,7 +558,12 @@ program cans
     dpdl(:)     = -dpdl(:)*dti
     fs(1:nscal) = fs(1:nscal)*dti
     if(is_obstacles) call obst_force_total(dt,bforce(:)-dpdl(:),l,ft_obst)
-    if(is_stats_due(istep,time)) call stats_sample(n,nh_v,nh_p,u,v,w,p)
+    if(is_stats_due(istep,time)) then
+      call stats_sample(n,nh_v,nh_p,u,v,w,p)
+      do iscal=1,nscal
+        call stats_sample_scal(iscal,n,nh_v,nh_s,u,v,w,scalars(iscal)%val)
+      end do
+    end if
     !
     ! check simulation stopping criteria
     !
@@ -573,7 +582,7 @@ program cans
       if(myid == 0) print*, 'Checking stability and divergence...'
       call chkdt(n,nh_v,nh_g,dl,dzci,dzfi,visc,alpha_max,u,v,w,dt_cfl)
       if(is_les) then
-        call sgs_dtmax(n,nh_g,dli,dzfi,visc,is_impdiff,is_impdiff_1d,dt_sgs,nut_max)
+        call sgs_dtmax(n,nh_g,dli,dzfi,visc,merge(alpha_max,0._rp,nscal > 0),is_impdiff,is_impdiff_1d,dt_sgs,nut_max)
         dt_cfl = min(dt_cfl,dt_sgs)
         if(myid == 0) print*, 'Maximum eddy viscosity (over the molecular one) = ', nut_max/visc
       end if

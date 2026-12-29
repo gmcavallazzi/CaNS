@@ -390,6 +390,20 @@ which, in this example, defines a negative gravitational acceleration along `z` 
 
 Finally, **activate the buoyancy term** with `is_boussinesq_buoyancy = T` in the `&scalar` namelist.
 
+# About the `&scalar_sources` namelist under `input.nml`
+
+This optional namelist defines **localized sources** of the transported scalars, e.g., the release of a pollutant at street level. It requires `nscal > 0`.
+
+```fortran
+&scalar_sources
+nsources = 2
+src_iscal(1) = 1, src_boxes(:,1) = 0.,4.,  1.4,1.6,  0.,0.1, src_rate(1) = 1.
+src_iscal(2) = 1, src_boxes(:,2) = 1.,1.2, 3.0,3.2,  0.,0.1, src_rate(2) = 0.5
+/
+```
+
+`nsources` is the number of sources (zero by default). Source `i` releases the scalar with index `src_iscal(i)` in the grid cells whose centers fall inside the box with extents `src_boxes(:,i)`, ordered as `x0, x1, y0, y1, z0, z1`. `src_rate(i)` is the **total rate of release** (amount of scalar per unit time), which is distributed uniformly over the volume of those cells, excluding the ones inside obstacles; the amount released therefore does not depend on how well the grid resolves the box.
+
 # About the `&obstacles` namelist under `input.nml`
 
 This optional namelist adds **solid obstacles** to the flow, e.g., to simulate the flow over an array of buildings. The values below are the default ones, in case the namelist is not specified in the input file.
@@ -426,7 +440,7 @@ Some remarks:
 * the file `data/obstacles.out` is written every `iout0d` time steps or `tout0d` time units, with the time, the maximum residual velocity at the solid faces, and the three components of the pressure force, of the viscous force (or modeled wall shear stress), and of the total force that the fluid exerts on the obstacles, per unit area of the `x`-`y` plane. The total force also includes the momentum that is advected into the solid faces at the edges of the obstacles, a discretization error of this approach that the first two do not account for;
 * plane-averaged profiles (`out1d`) are averaged over the whole plane, with the velocity inside the obstacles counting as zero;
 * run-time averages suited for flows over obstacles are enabled in the `&statistics` namelist, described below;
-* scalars are not aware of the obstacles yet.
+* the faces of the solid cells are impermeable to the transported scalars (zero advective and diffusive flux), so a scalar is conserved in the fluid and keeps its initial value inside the obstacles.
 
 See `examples/urban_cubes` for the staggered array of cubes of Coceal *et al.*, *Boundary-Layer Meteorol.* 121, 491-519 (2006).
 
@@ -437,6 +451,7 @@ This optional namelist enables **large-eddy simulations** with an eddy-viscosity
 ```fortran
 &les
 is_les = F, sgs_model = 'wale', sgs_coeff = -1.
+sgs_prt = 0.7
 /
 ```
 
@@ -453,7 +468,7 @@ Some remarks:
 
 * the SGS term is integrated explicitly in time, also with implicit molecular diffusion, and the time step restriction accounts for the eddy viscosity;
 * the maximum eddy viscosity, normalized by the molecular one, is reported every `icheck` time steps;
-* scalars do not have an SGS model yet.
+* the transported scalars gain the divergence of the SGS flux $(\nu_t/Pr_t)\,\partial_i s$, with `sgs_prt` the **turbulent Prandtl (or Schmidt) number** $Pr_t$.
 
 # About the `&wall_model` namelist under `input.nml`
 
@@ -493,7 +508,7 @@ is_stats = F, istats = 10, tstats = 0.
 
 `is_stats`, if `.true.`, samples the flow every `istats` time steps, from the physical time `tstats` onward, and accumulates the time averages of the three velocity components, the pressure, and the six products of velocity components. All quantities are interpolated to the cell centers, and the averages are kept as **three-dimensional fields**, at the cost of ten additional arrays.
 
-The averages are written to `data/stats_<name>.<ext>` (`<name>` being `u`, `v`, `w`, `p`, `uu`, `vv`, `ww`, `uv`, `uw`, or `vw`) every time a checkpoint is saved; these files have the same format as a checkpoint file, with the number of samples in place of the time step number. When restarting a simulation, the averaging continues from these files if they exist in the `data/` folder, and starts from scratch otherwise.
+The averages are written to `data/stats_<name>.<ext>` (`<name>` being `u`, `v`, `w`, `p`, `uu`, `vv`, `ww`, `uv`, `uw`, or `vw`, and, for each transported scalar with index `NNN`, `s_NNN`, `ss_NNN`, `us_NNN`, `vs_NNN`, and `ws_NNN`) every time a checkpoint is saved; these files have the same format as a checkpoint file, with the number of samples in place of the time step number. When restarting a simulation, the averaging continues from these files if they exist in the `data/` folder, and starts from scratch otherwise.
 
 Keeping the averages in three dimensions allows for splitting the momentum flux into its Reynolds and dispersive parts in flows that are not homogeneous along the directions of a plane, such as the flow over obstacles. The script `utils/other_utilities/plane_averaged_stats/stats_profiles.py` computes the corresponding plane-averaged profiles along `z`.
 

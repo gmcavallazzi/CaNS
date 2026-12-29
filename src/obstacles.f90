@@ -34,7 +34,7 @@ module mod_obstacles
   private
   public is_obstacles,obst_niter,obst_fluid_frac,psi, &
          read_obstacles_input,init_obstacles,init_obstacles_none, &
-         obst_enforce,obst_wall_flux,obst_leak,obst_forces,obst_force_total
+         obst_enforce,obst_wall_flux,obst_scal_flux,obst_leak,obst_forces,obst_force_total
   !
   integer, parameter :: nh_o = 2         ! halo width of the solid marker
   integer, parameter :: nboxes_max = 4096
@@ -399,6 +399,44 @@ module mod_obstacles
       end do
     end do
   end subroutine obst_wall_flux
+  !
+  subroutine obst_scal_flux(n,nh_v,nh_s,nh_g,dli,dzci,dzfi,alpha,u,v,w,s,dsdt)
+    !
+    ! removes the advective and diffusive fluxes of a scalar through the faces
+    ! of the solid cells, which are therefore impermeable and adiabatic; the
+    ! scalar is conserved in the fluid whatever the residual velocity at the
+    ! solid faces, and is left unchanged inside the obstacles
+    !
+    implicit none
+    integer , intent(in   ), dimension(3) :: n
+    integer , intent(in   )               :: nh_v,nh_s,nh_g
+    real(rp), intent(in   ), dimension(3) :: dli
+    real(rp), intent(in   ), dimension(1-nh_g:) :: dzci,dzfi
+    real(rp), intent(in   )               :: alpha
+    real(rp), intent(in   ), dimension(1-nh_v:,1-nh_v:,1-nh_v:) :: u,v,w
+    real(rp), intent(in   ), dimension(1-nh_s:,1-nh_s:,1-nh_s:) :: s
+    real(rp), intent(inout), dimension(:,:,:) :: dsdt
+    real(rp) :: dxi,dyi,gxp,gxm,gyp,gym,gzp,gzm
+    integer  :: i,j,k
+    !
+    dxi = dli(1)
+    dyi = dli(2)
+    !$acc parallel loop collapse(3) default(present) private(gxp,gxm,gyp,gym,gzp,gzm) async(1)
+    !$OMP PARALLEL DO   COLLAPSE(3) DEFAULT(shared)  PRIVATE(gxp,gxm,gyp,gym,gzp,gzm)
+    do k=1,n(3)
+      do j=1,n(2)
+        do i=1,n(1)
+          gxp = max(psi(i,j,k),psi(i+1,j,k))*(0.5_rp*(s(i+1,j,k)+s(i,j,k))*u(i  ,j,k) - alpha*(s(i+1,j,k)-s(i,j,k))*dxi)
+          gxm = max(psi(i,j,k),psi(i-1,j,k))*(0.5_rp*(s(i-1,j,k)+s(i,j,k))*u(i-1,j,k) - alpha*(s(i,j,k)-s(i-1,j,k))*dxi)
+          gyp = max(psi(i,j,k),psi(i,j+1,k))*(0.5_rp*(s(i,j+1,k)+s(i,j,k))*v(i,j  ,k) - alpha*(s(i,j+1,k)-s(i,j,k))*dyi)
+          gym = max(psi(i,j,k),psi(i,j-1,k))*(0.5_rp*(s(i,j-1,k)+s(i,j,k))*v(i,j-1,k) - alpha*(s(i,j,k)-s(i,j-1,k))*dyi)
+          gzp = max(psi(i,j,k),psi(i,j,k+1))*(0.5_rp*(s(i,j,k+1)+s(i,j,k))*w(i,j,k  ) - alpha*(s(i,j,k+1)-s(i,j,k))*dzci(k  ))
+          gzm = max(psi(i,j,k),psi(i,j,k-1))*(0.5_rp*(s(i,j,k-1)+s(i,j,k))*w(i,j,k-1) - alpha*(s(i,j,k)-s(i,j,k-1))*dzci(k-1))
+          dsdt(i,j,k) = dsdt(i,j,k) + dxi*(gxp-gxm) + dyi*(gyp-gym) + dzfi(k)*(gzp-gzm)
+        end do
+      end do
+    end do
+  end subroutine obst_scal_flux
   !
   subroutine obst_leak(n,nh,u,v,w,leak)
     !

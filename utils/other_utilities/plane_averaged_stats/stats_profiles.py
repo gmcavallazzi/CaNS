@@ -10,8 +10,11 @@
 #   Reynolds   part: <mean(u_i*u_j)> - <mean(u_i)*mean(u_j)>
 #   dispersive part: <mean(u_i)*mean(u_j)> - <mean(u_i)>*<mean(u_j)>
 #
+# the same is done for the vertical flux of each transported scalar, if any
+#
 # usage: python stats_profiles.py [data directory] [output file]
 #
+import os
 import sys
 import numpy as np
 
@@ -32,6 +35,15 @@ def stats_profiles(datadir="data/", dtype="float64"):
     for a, b in ("uu", "vv", "ww", "uv", "uw", "vw"):
         out[a + b + "_reynolds"] = avg(m[a + b]) - avg(m[a] * m[b])
         out[a + b + "_dispersive"] = avg(m[a] * m[b]) - avg(m[a]) * avg(m[b])
+    iscal = 1
+    while os.path.isfile(datadir + "stats_s_%03d.bin" % iscal):
+        tag = "_%03d" % iscal
+        s, _, _ = read_stat(datadir, "s" + tag, ng, dtype)
+        ws, _, _ = read_stat(datadir, "ws" + tag, ng, dtype)
+        out["s" + tag] = avg(s)
+        out["ws" + tag + "_turbulent"] = avg(ws) - avg(m["w"] * s)
+        out["ws" + tag + "_dispersive"] = avg(m["w"] * s) - avg(m["w"]) * avg(s)
+        iscal += 1
     return out, time, nsamples
 
 if __name__ == "__main__":

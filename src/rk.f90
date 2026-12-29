@@ -14,10 +14,10 @@ module mod_rk
                        momx_d_xy,momy_d_xy,momz_d_xy, &
                        momx_d_z ,momy_d_z ,momz_d_z, &
                        mom_xyz_ad
-  use mod_obstacles, only: is_obstacles,obst_fluid_frac,obst_enforce,obst_wall_flux
+  use mod_obstacles, only: is_obstacles,obst_fluid_frac,obst_enforce,obst_wall_flux,obst_scal_flux
   use mod_param, only: is_impdiff,is_impdiff_1d,is_boussinesq_buoyancy,is_fast_mom_kernels
   use mod_scal , only: scal,cmpt_scalflux,scalar
-  use mod_sgs  , only: is_les,sgs_diff
+  use mod_sgs  , only: is_les,sgs_diff,sgs_scal
   use mod_utils, only: bulk_mean
   use mod_wmodel, only: is_wall_model,wm_flux
   use mod_types
@@ -440,6 +440,8 @@ module mod_rk
 #endif
     !
     call scal(n(1),n(2),n(3),nh_v,nh_s,nh_g,dli(1),dli(2),dzci,dzfi,alpha,u,v,w,s,dsdtrk,dsdtrkd)
+    if(is_obstacles) call obst_scal_flux(n,nh_v,nh_s,nh_g,dli,dzci,dzfi,alpha,u,v,w,s,dsdtrk)
+    if(is_les) call sgs_scal(n,nh_s,nh_g,dli,dzci,dzfi,s,dsdtrk)
 #if !defined(_LOOP_UNSWITCHING)
     !$acc parallel loop collapse(3) default(present) async(1)
     !$OMP PARALLEL DO   COLLAPSE(3) DEFAULT(shared)
