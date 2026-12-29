@@ -23,7 +23,8 @@ module mod_sgs
   ! holds at the surface of obstacles: nu_t is set to zero at the cell edges
   ! that touch a solid cell. there is no wall model here.
   !
-  ! the SGS term is integrated explicitly in time.
+  ! the SGS term is integrated explicitly in time, also when the molecular
+  ! diffusion is integrated implicitly.
   !
   use mpi
   use mod_common_mpi, only: myid,ierr
@@ -65,16 +66,12 @@ module mod_sgs
     end if
   end subroutine read_sgs_input
   !
-  subroutine init_sgs(n,cbcvel,is_incompatible)
+  subroutine init_sgs(n,cbcvel)
     implicit none
     integer         , intent(in), dimension(3)       :: n
     character(len=1), intent(in), dimension(0:1,3,3) :: cbcvel
-    logical         , intent(in)                     :: is_incompatible ! e.g., implicit diffusion
     integer :: ib,idir,itang
     !
-    if(is_incompatible) then
-      if(myid == 0) print*, 'ERROR: LES requires explicit diffusion (`is_impdiff = F`).'; call abortit
-    end if
     select case(trim(sgs_model))
     case('smagorinsky')
       isgs_model = SGS_SMAGORINSKY
@@ -287,9 +284,10 @@ module mod_sgs
     end do
   end subroutine sgs_diff
   !
-  subroutine sgs_dtmax(n,nh_g,dli,dzfi,visc,dtmax,nut_max)
+  subroutine sgs_dtmax(n,nh_g,dli,dzfi,visc,is_impdiff,is_impdiff_1d,dtmax,nut_max)
     !
-    ! maximum time step allowed by the explicit integration of the molecular and SGS diffusion
+    ! maximum time step allowed by the explicit integration of the SGS diffusion,
+    ! and of the part of the molecular diffusion that is not integrated implicitly
     !
     implicit none
     integer , intent(in ), dimension(3) :: n
@@ -297,12 +295,17 @@ module mod_sgs
     real(rp), intent(in ), dimension(3) :: dli
     real(rp), intent(in ), dimension(1-nh_g:) :: dzfi
     real(rp), intent(in )               :: visc
+    logical , intent(in )               :: is_impdiff,is_impdiff_1d
     real(rp), intent(out)               :: dtmax,nut_max
-    real(rp) :: dti,dxi2,dyi2
+    real(rp) :: dti,dxi2,dyi2,visc_xy,visc_z
     integer  :: i,j,k
     !
     dxi2 = dli(1)**2
     dyi2 = dli(2)**2
+    visc_xy = visc
+    visc_z  = visc
+    if(is_impdiff) visc_z = 0.
+    if(is_impdiff .and. .not.is_impdiff_1d) visc_xy = 0.
     dti     = 0.
     nut_max = 0.
     !$acc data copy(dti,nut_max) async(1)
@@ -311,7 +314,7 @@ module mod_sgs
     do k=1,n(3)
       do j=1,n(2)
         do i=1,n(1)
-          dti     = max(dti,(visc+nut(i,j,k))*(dxi2+dyi2+dzfi(k)**2))
+          dti     = max(dti,(visc_xy+nut(i,j,k))*(dxi2+dyi2)+(visc_z+nut(i,j,k))*dzfi(k)**2)
           nut_max = max(nut_max,nut(i,j,k))
         end do
       end do

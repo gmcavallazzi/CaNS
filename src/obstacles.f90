@@ -34,7 +34,7 @@ module mod_obstacles
   private
   public is_obstacles,obst_niter,obst_fluid_frac,psi, &
          read_obstacles_input,init_obstacles,init_obstacles_none, &
-         obst_enforce,obst_wall_flux,obst_leak,obst_forces
+         obst_enforce,obst_wall_flux,obst_leak,obst_forces,obst_force_total
   !
   integer, parameter :: nh_o = 2         ! halo width of the solid marker
   integer, parameter :: nboxes_max = 4096
@@ -51,6 +51,7 @@ module mod_obstacles
   !
   real(rp), protected, dimension(3) :: obst_fluid_frac = 1. ! volume fraction of fluid u, v and w nodes
   real(rp), allocatable, dimension(:,:,:) :: psi            ! solid marker: 1 in solid cells, 0 in fluid ones
+  real(rp), dimension(3) :: mom_removed = 0.                ! momentum removed at the solid nodes of this task
   contains
   subroutine read_obstacles_input()
     use, intrinsic :: iso_fortran_env, only: iostat_end
@@ -287,27 +288,64 @@ module mod_obstacles
     !$acc enter data copyin(psi)
   end subroutine init_obstacles_none
   !
-  subroutine obst_enforce(n,nh,u,v,w)
+  subroutine obst_enforce(n,nh,nh_g,dli,dzci,dzfi,u,v,w)
     !
-    ! sets the velocity at solid nodes to zero
+    ! sets the velocity at solid nodes to zero, and accumulates the momentum that
+    ! is removed there, which gives the total force on the obstacles (see `obst_force_total`)
     !
     implicit none
     integer , intent(in   ), dimension(3) :: n
-    integer , intent(in   )               :: nh
+    integer , intent(in   )               :: nh,nh_g
+    real(rp), intent(in   ), dimension(3) :: dli
+    real(rp), intent(in   ), dimension(1-nh_g:) :: dzci,dzfi
     real(rp), intent(inout), dimension(1-nh:,1-nh:,1-nh:) :: u,v,w
-    integer :: i,j,k
-    !$acc parallel loop collapse(3) default(present) async(1)
-    !$OMP PARALLEL DO   COLLAPSE(3) DEFAULT(shared)
+    real(rp) :: fx,fy,fz,dxdy,fluid
+    integer  :: i,j,k
+    dxdy = 1._rp/(dli(1)*dli(2))
+    fx = 0.; fy = 0.; fz = 0.
+    !$acc data copy(fx,fy,fz) async(1)
+    !$acc parallel loop collapse(3) default(present) private(fluid) reduction(+:fx,fy,fz) async(1)
+    !$OMP PARALLEL DO   COLLAPSE(3) DEFAULT(shared)  PRIVATE(fluid) REDUCTION(+:fx,fy,fz)
     do k=1,n(3)
       do j=1,n(2)
         do i=1,n(1)
-          u(i,j,k) = u(i,j,k)*(1._rp-psi(i,j,k))*(1._rp-psi(i+1,j,k))
-          v(i,j,k) = v(i,j,k)*(1._rp-psi(i,j,k))*(1._rp-psi(i,j+1,k))
-          w(i,j,k) = w(i,j,k)*(1._rp-psi(i,j,k))*(1._rp-psi(i,j,k+1))
+          fluid = (1._rp-psi(i,j,k))*(1._rp-psi(i+1,j,k))
+          fx = fx + (1._rp-fluid)*u(i,j,k)*dxdy/dzfi(k)
+          u(i,j,k) = u(i,j,k)*fluid
+          fluid = (1._rp-psi(i,j,k))*(1._rp-psi(i,j+1,k))
+          fy = fy + (1._rp-fluid)*v(i,j,k)*dxdy/dzfi(k)
+          v(i,j,k) = v(i,j,k)*fluid
+          fluid = (1._rp-psi(i,j,k))*(1._rp-psi(i,j,k+1))
+          fz = fz + (1._rp-fluid)*w(i,j,k)*dxdy/dzci(k)
+          w(i,j,k) = w(i,j,k)*fluid
         end do
       end do
     end do
+    !$acc end data
+    !$acc wait(1)
+    mom_removed(:) = mom_removed(:) + [fx,fy,fz]
   end subroutine obst_enforce
+  !
+  subroutine obst_force_total(dt,f_body,l,f_tot)
+    !
+    ! force on the obstacles from the momentum removed at the solid nodes since
+    ! the last call (to be called once per time step), net of the uniform body
+    ! force `f_body` that acted on them. this is all that the regular stencils
+    ! pass to the solid nodes: pressure, the regular diffusive flux, and the
+    ! momentum advected into them at the edges of the obstacles, which
+    ! `obst_forces` does not account for. the wall shear stress terms that act
+    ! on the fluid nodes alone (`obst_wall_flux`, or the wall model) are not
+    ! included, and are to be added to obtain the total force
+    !
+    implicit none
+    real(rp), intent(in )               :: dt
+    real(rp), intent(in ), dimension(3) :: f_body,l
+    real(rp), intent(out), dimension(3) :: f_tot
+    f_tot(:) = mom_removed(:)
+    mom_removed(:) = 0.
+    call MPI_ALLREDUCE(MPI_IN_PLACE,f_tot,3,MPI_REAL_RP,MPI_SUM,MPI_COMM_WORLD,ierr)
+    f_tot(:) = f_tot(:)/dt - f_body(:)*(1._rp-obst_fluid_frac(:))*product(l(:))
+  end subroutine obst_force_total
   !
   subroutine obst_wall_flux(n,nh,nh_g,dli,dzci,dzfi,visc,u,v,w,dudt,dvdt,dwdt)
     !
@@ -390,7 +428,7 @@ module mod_obstacles
     call MPI_ALLREDUCE(MPI_IN_PLACE,leak,1,MPI_REAL_RP,MPI_MAX,MPI_COMM_WORLD,ierr)
   end subroutine obst_leak
   !
-  subroutine obst_forces(n,nh_v,nh_p,nh_g,dl,dli,dzc,dzf,dzci,dzfi,visc,u,v,w,p,fp,fv)
+  subroutine obst_forces(n,nh_v,nh_p,nh_g,dl,dli,dzc,dzf,dzci,dzfi,visc,is_wall_model,u,v,w,p,fp,fv,fvr)
     !
     ! pressure (fp) and viscous (fv) forces that the fluid exerts on the obstacles
     !
@@ -399,7 +437,9 @@ module mod_obstacles
     ! either side of each obstacle, so whatever the pressure does inside the
     ! solid cancels out. the viscous force is everything the discrete diffusion
     ! operator passes from a fluid node to a solid one, i.e., the regular flux
-    ! over each fluid-solid link plus the correction in `obst_wall_flux`
+    ! over each fluid-solid link plus the correction in `obst_wall_flux`. with a
+    ! wall model, the molecular flux over the links that are tangential to the
+    ! surface is replaced by the modeled stress, which is not included here
     !
     implicit none
     integer , intent(in ), dimension(3) :: n
@@ -407,23 +447,30 @@ module mod_obstacles
     real(rp), intent(in ), dimension(3) :: dl,dli
     real(rp), intent(in ), dimension(1-nh_g:) :: dzc,dzf,dzci,dzfi
     real(rp), intent(in )               :: visc
+    logical , intent(in )               :: is_wall_model
     real(rp), intent(in ), dimension(1-nh_v:,1-nh_v:,1-nh_v:) :: u,v,w
     real(rp), intent(in ), dimension(1-nh_p:,1-nh_p:,1-nh_p:) :: p
     real(rp), intent(out), dimension(3) :: fp,fv
-    real(rp) :: fpx,fpy,fpz,fvx,fvy,fvz
-    real(rp) :: dxi2,dyi2,dxdy,s0,sxm,sxp,sym,syp,szm,szp,e
+    real(rp), intent(out), dimension(3) :: fvr ! part of fv from the regular stencil, i.e., what the solid nodes receive
+    real(rp) :: fpx,fpy,fpz,fvx,fvy,fvz,frx,fry,frz
+    real(rp) :: dxi2,dyi2,dxdy,s0,sxm,sxp,sym,syp,szm,szp,e,wm,cx,cy
     integer  :: i,j,k
     !
     dxi2 = dli(1)**2
     dyi2 = dli(2)**2
     dxdy = dl(1)*dl(2)
+    wm = 0.
+    if(is_wall_model) wm = 1.
+    cx = (1.-2.*wm)*dxi2
+    cy = (1.-2.*wm)*dyi2
     fpx = 0.; fpy = 0.; fpz = 0.
     fvx = 0.; fvy = 0.; fvz = 0.
-    !$acc data copy(fpx,fpy,fpz,fvx,fvy,fvz) async(1)
+    frx = 0.; fry = 0.; frz = 0.
+    !$acc data copy(fpx,fpy,fpz,fvx,fvy,fvz,frx,fry,frz) async(1)
     !$acc parallel loop collapse(3) default(present) private(s0,sxm,sxp,sym,syp,szm,szp,e) &
-    !$acc reduction(+:fpx,fpy,fpz,fvx,fvy,fvz) async(1)
+    !$acc reduction(+:fpx,fpy,fpz,fvx,fvy,fvz,frx,fry,frz) async(1)
     !$OMP PARALLEL DO   COLLAPSE(3) DEFAULT(shared)  PRIVATE(s0,sxm,sxp,sym,syp,szm,szp,e) &
-    !$OMP REDUCTION(+:fpx,fpy,fpz,fvx,fvy,fvz)
+    !$OMP REDUCTION(+:fpx,fpy,fpz,fvx,fvy,fvz,frx,fry,frz)
     do k=1,n(3)
       do j=1,n(2)
         do i=1,n(1)
@@ -438,11 +485,12 @@ module mod_obstacles
           szm = 1._rp-(1._rp-psi(i,j,k-1))*(1._rp-psi(i+1,j,k-1))
           szp = 1._rp-(1._rp-psi(i,j,k+1))*(1._rp-psi(i+1,j,k+1))
           e = (sxm+sxp)*dxi2 + (sym+syp)*dyi2 + (szm*dzci(k-1)+szp*dzci(k))*dzfi(k) + &
-              0.5_rp*( (psi(i,j-1,k)+psi(i+1,j-1,k) + psi(i,j+1,k)+psi(i+1,j+1,k))*dyi2 + &
-                       (psi(i,j,k-1)+psi(i+1,j,k-1))*(2._rp*dzfi(k)-dzci(k-1))*dzfi(k)  + &
-                       (psi(i,j,k+1)+psi(i+1,j,k+1))*(2._rp*dzfi(k)-dzci(k  ))*dzfi(k) )
+              0.5_rp*( (psi(i,j-1,k)+psi(i+1,j-1,k) + psi(i,j+1,k)+psi(i+1,j+1,k))*cy + &
+                       (psi(i,j,k-1)+psi(i+1,j,k-1))*(2._rp*(1._rp-wm)*dzfi(k)-dzci(k-1))*dzfi(k)  + &
+                       (psi(i,j,k+1)+psi(i+1,j,k+1))*(2._rp*(1._rp-wm)*dzfi(k)-dzci(k  ))*dzfi(k) )
           fpx = fpx - s0*(p(i+1,j,k)-p(i,j,k))*dli(1)*dxdy*dzf(k)
           fvx = fvx + (1._rp-s0)*visc*e*u(i,j,k)*dxdy*dzf(k)
+          frx = frx + (1._rp-s0)*visc*((sxm+sxp)*dxi2 + (sym+syp)*dyi2 + (szm*dzci(k-1)+szp*dzci(k))*dzfi(k))*u(i,j,k)*dxdy*dzf(k)
           !
           ! y direction
           !
@@ -454,11 +502,12 @@ module mod_obstacles
           szm = 1._rp-(1._rp-psi(i,j,k-1))*(1._rp-psi(i,j+1,k-1))
           szp = 1._rp-(1._rp-psi(i,j,k+1))*(1._rp-psi(i,j+1,k+1))
           e = (sxm+sxp)*dxi2 + (sym+syp)*dyi2 + (szm*dzci(k-1)+szp*dzci(k))*dzfi(k) + &
-              0.5_rp*( (psi(i-1,j,k)+psi(i-1,j+1,k) + psi(i+1,j,k)+psi(i+1,j+1,k))*dxi2 + &
-                       (psi(i,j,k-1)+psi(i,j+1,k-1))*(2._rp*dzfi(k)-dzci(k-1))*dzfi(k)  + &
-                       (psi(i,j,k+1)+psi(i,j+1,k+1))*(2._rp*dzfi(k)-dzci(k  ))*dzfi(k) )
+              0.5_rp*( (psi(i-1,j,k)+psi(i-1,j+1,k) + psi(i+1,j,k)+psi(i+1,j+1,k))*cx + &
+                       (psi(i,j,k-1)+psi(i,j+1,k-1))*(2._rp*(1._rp-wm)*dzfi(k)-dzci(k-1))*dzfi(k)  + &
+                       (psi(i,j,k+1)+psi(i,j+1,k+1))*(2._rp*(1._rp-wm)*dzfi(k)-dzci(k  ))*dzfi(k) )
           fpy = fpy - s0*(p(i,j+1,k)-p(i,j,k))*dli(2)*dxdy*dzf(k)
           fvy = fvy + (1._rp-s0)*visc*e*v(i,j,k)*dxdy*dzf(k)
+          fry = fry + (1._rp-s0)*visc*((sxm+sxp)*dxi2 + (sym+syp)*dyi2 + (szm*dzci(k-1)+szp*dzci(k))*dzfi(k))*v(i,j,k)*dxdy*dzf(k)
           !
           ! z direction
           !
@@ -470,10 +519,11 @@ module mod_obstacles
           szm = 1._rp-(1._rp-psi(i,j,k-1))*(1._rp-psi(i,j,k  ))
           szp = 1._rp-(1._rp-psi(i,j,k+1))*(1._rp-psi(i,j,k+2))
           e = (sxm+sxp)*dxi2 + (sym+syp)*dyi2 + (szm*dzfi(k)+szp*dzfi(k+1))*dzci(k) + &
-              0.5_rp*( (psi(i-1,j,k)+psi(i-1,j,k+1) + psi(i+1,j,k)+psi(i+1,j,k+1))*dxi2 + &
-                       (psi(i,j-1,k)+psi(i,j-1,k+1) + psi(i,j+1,k)+psi(i,j+1,k+1))*dyi2 )
+              0.5_rp*( (psi(i-1,j,k)+psi(i-1,j,k+1) + psi(i+1,j,k)+psi(i+1,j,k+1))*cx + &
+                       (psi(i,j-1,k)+psi(i,j-1,k+1) + psi(i,j+1,k)+psi(i,j+1,k+1))*cy )
           fpz = fpz - s0*(p(i,j,k+1)-p(i,j,k))*dzci(k)*dxdy*dzc(k)
           fvz = fvz + (1._rp-s0)*visc*e*w(i,j,k)*dxdy*dzc(k)
+          frz = frz + (1._rp-s0)*visc*((sxm+sxp)*dxi2 + (sym+syp)*dyi2 + (szm*dzfi(k)+szp*dzfi(k+1))*dzci(k))*w(i,j,k)*dxdy*dzc(k)
         end do
       end do
     end do
@@ -481,8 +531,10 @@ module mod_obstacles
     !$acc wait(1)
     fp(:) = [fpx,fpy,fpz]
     fv(:) = [fvx,fvy,fvz]
+    fvr(:) = [frx,fry,frz]
     call MPI_ALLREDUCE(MPI_IN_PLACE,fp,3,MPI_REAL_RP,MPI_SUM,MPI_COMM_WORLD,ierr)
     call MPI_ALLREDUCE(MPI_IN_PLACE,fv,3,MPI_REAL_RP,MPI_SUM,MPI_COMM_WORLD,ierr)
+    call MPI_ALLREDUCE(MPI_IN_PLACE,fvr,3,MPI_REAL_RP,MPI_SUM,MPI_COMM_WORLD,ierr)
   end subroutine obst_forces
   !
   subroutine abortit

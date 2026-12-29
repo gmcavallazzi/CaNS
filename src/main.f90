@@ -71,7 +71,7 @@ program cans
                                  is_mask_divergence_check, &
                                  nh_v,nh_p,nh_s,nh_g
   use mod_obstacles      , only: is_obstacles,obst_niter,read_obstacles_input,init_obstacles, &
-                                 obst_enforce,obst_leak,obst_forces,init_obstacles_none
+                                 obst_enforce,obst_leak,obst_forces,obst_force_total,init_obstacles_none
   use mod_sanity         , only: test_sanity_input,test_sanity_solver
   use mod_scal           , only: scalar,initialize_scalars,bulk_forcing_s
   use mod_sgs            , only: is_les,read_sgs_input,init_sgs,cmpt_nut,sgs_dtmax
@@ -85,6 +85,7 @@ program cans
   use mod_common_cudecomp, only: istream_acc_queue_1,ap_z_dtdma
 #endif
   use mod_updatep        , only: updatep
+  use mod_wmodel         , only: is_wall_model,read_wmodel_input,init_wmodel,wm_f_obst,wm_f_wall
   use mod_posix          , only: rename_file,read_link
   use mod_utils          , only: bulk_mean
 #if defined(_OPENACC)
@@ -162,7 +163,7 @@ program cans
   logical :: is_done,kill
   integer :: iter
   real(rp) :: leak
-  real(rp), dimension(3) :: fp_obst,fv_obst
+  real(rp), dimension(3) :: fp_obst,fv_obst,fvr_obst,ft_obst
   real(rp) :: dt_sgs,nut_max
   !
   call MPI_INIT(ierr)
@@ -174,6 +175,7 @@ program cans
   call read_obstacles_input()
   call read_stats_input()
   call read_sgs_input()
+  call read_wmodel_input()
   !
   ! initialize MPI/OpenMP
   !
@@ -320,10 +322,9 @@ program cans
     call init_obstacles(ng,lo,hi,l,dl,zc_g,zf_g,dzc_g,dzf_g,nh_g,[(cbcpre(0,k)//cbcpre(1,k) == 'PP',k=1,3)], &
                         is_impdiff.or.is_bulk_forcing_wall_shear)
   end if
-  if(is_les) then
-    if(.not.is_obstacles) call init_obstacles_none(n)
-    call init_sgs(n,cbcvel,is_impdiff)
-  end if
+  if((is_les.or.is_wall_model).and..not.is_obstacles) call init_obstacles_none(n)
+  if(is_les) call init_sgs(n,cbcvel)
+  if(is_wall_model) call init_wmodel(nh_g,dl,dzf_g,ng,cbcvel,is_bound,is_impdiff)
   !
   ! initialize Poisson solver
   !
@@ -443,7 +444,7 @@ program cans
   end if
   !$acc enter data copyin(u,v,w,p,pp,dudtrko,dvdtrko,dwdtrko)
   if(is_stats) call init_stats(restart,datadir,io_ext,ng,nh_g,lo,hi)
-  if(is_obstacles.and..not.restart) call obst_enforce(n,nh_v,u,v,w)
+  if(is_obstacles.and..not.restart) call obst_enforce(n,nh_v,nh_g,dli,dzci,dzfi,u,v,w)
   call bounduvw(cbcvel,n,nh_v,nh_g,bcvel,nb,is_bound,dl,dzc,dzf,u,v,w,restart)
   call boundp(cbcpre,n,nh_p,nh_g,bcpre,nb,is_bound,dl,dzc,p,1)
   do iscal=1,nscal
@@ -474,7 +475,7 @@ program cans
   call chkdt(n,nh_v,nh_g,dl,dzci,dzfi,visc,alpha_max,u,v,w,dt_cfl)
   if(is_les) then
     call cmpt_nut(n,nh_v,nh_g,dl,dli,dzc,dzf,dzci,nb,is_bound,u,v,w)
-    call sgs_dtmax(n,nh_g,dli,dzfi,visc,dt_sgs,nut_max)
+    call sgs_dtmax(n,nh_g,dli,dzfi,visc,is_impdiff,is_impdiff_1d,dt_sgs,nut_max)
     dt_cfl = min(dt_cfl,dt_sgs)
   end if
   dt = merge(dt_f,min(cfl*dt_cfl,dtmax),dt_f > 0.)
@@ -537,7 +538,7 @@ program cans
       end if
       dpdl(:) = dpdl(:) + f(:)
       do iter=1,obst_niter ! one sweep, unless there are obstacles
-        if(is_obstacles) call obst_enforce(n,nh_v,u,v,w)
+        if(is_obstacles) call obst_enforce(n,nh_v,nh_g,dli,dzci,dzfi,u,v,w)
         call bounduvw(cbcvel,n,nh_v,nh_g,bcvel,nb,is_bound,dl,dzc,dzf,u,v,w,.false.,-1)
         call fillps(n,nh_v,nh_p,nh_g,dli,dzfi,dtrki,u,v,w,pp)
         call updt_rhs_b(['c','c','c'],cbcpre,n,nh_p,is_bound,rhsbp%x,rhsbp%y,rhsbp%z,pp)
@@ -552,6 +553,7 @@ program cans
     end do
     dpdl(:)     = -dpdl(:)*dti
     fs(1:nscal) = fs(1:nscal)*dti
+    if(is_obstacles) call obst_force_total(dt,bforce(:)-dpdl(:),l,ft_obst)
     if(is_stats_due(istep,time)) call stats_sample(n,nh_v,nh_p,u,v,w,p)
     !
     ! check simulation stopping criteria
@@ -571,7 +573,7 @@ program cans
       if(myid == 0) print*, 'Checking stability and divergence...'
       call chkdt(n,nh_v,nh_g,dl,dzci,dzfi,visc,alpha_max,u,v,w,dt_cfl)
       if(is_les) then
-        call sgs_dtmax(n,nh_g,dli,dzfi,visc,dt_sgs,nut_max)
+        call sgs_dtmax(n,nh_g,dli,dzfi,visc,is_impdiff,is_impdiff_1d,dt_sgs,nut_max)
         dt_cfl = min(dt_cfl,dt_sgs)
         if(myid == 0) print*, 'Maximum eddy viscosity (over the molecular one) = ', nut_max/visc
       end if
@@ -623,16 +625,32 @@ program cans
       !
       if(is_obstacles) then
         !
-        ! residual velocity at the solid nodes, and pressure and viscous forces
+        ! residual velocity at the solid nodes, and pressure, viscous and total forces
         ! on the obstacles per unit plan area
         !
         call obst_leak(n,nh_v,u,v,w,leak)
-        call obst_forces(n,nh_v,nh_p,nh_g,dl,dli,dzc,dzf,dzci,dzfi,visc,u,v,w,p,fp_obst,fv_obst)
+        call obst_forces(n,nh_v,nh_p,nh_g,dl,dli,dzc,dzf,dzci,dzfi,visc,is_wall_model,u,v,w,p,fp_obst,fv_obst,fvr_obst)
+        if(is_wall_model) fv_obst(:) = fv_obst(:) + wm_f_obst(:)
+        !
+        ! total force: what the solid nodes received over the last time step, plus the
+        ! wall shear stress terms that act on the fluid nodes alone
+        !
+        ft_obst(:) = ft_obst(:) + fv_obst(:) - fvr_obst(:)
         var(1)   = time
         var(2)   = leak
         var(3:5) = fp_obst(1:3)/(l(1)*l(2))
         var(6:8) = fv_obst(1:3)/(l(1)*l(2))
-        call out0d(trim(datadir)//'obstacles.out',8,var)
+        var(9:11) = ft_obst(1:3)/(l(1)*l(2))
+        call out0d(trim(datadir)//'obstacles.out',11,var)
+      end if
+      if(is_wall_model) then
+        !
+        ! modeled shear stress on the obstacles and on the domain walls, per unit plan area
+        !
+        var(1)   = time
+        var(2:4) = wm_f_obst(1:3)/(l(1)*l(2))
+        var(5:7) = wm_f_wall(1:3)/(l(1)*l(2))
+        call out0d(trim(datadir)//'wall_model.out',7,var)
       end if
       !
       do iscal=1,nscal

@@ -423,7 +423,7 @@ Some remarks:
 
 * obstacles require explicit diffusion (`is_impdiff = F`), and are not compatible with `is_bulk_forcing_wall_shear = T`;
 * a prescribed bulk velocity (`is_forced` and `velf`) is the *superficial* velocity, i.e., the flow rate over the whole cross section, solid cells included;
-* the file `data/obstacles.out` is written every `iout0d` time steps or `tout0d` time units, with the time, the maximum residual velocity at the solid faces, and the three components of the pressure force and of the viscous force that the fluid exerts on the obstacles, per unit area of the `x`-`y` plane;
+* the file `data/obstacles.out` is written every `iout0d` time steps or `tout0d` time units, with the time, the maximum residual velocity at the solid faces, and the three components of the pressure force, of the viscous force (or modeled wall shear stress), and of the total force that the fluid exerts on the obstacles, per unit area of the `x`-`y` plane. The total force also includes the momentum that is advected into the solid faces at the edges of the obstacles, a discretization error of this approach that the first two do not account for;
 * plane-averaged profiles (`out1d`) are averaged over the whole plane, with the velocity inside the obstacles counting as zero;
 * run-time averages suited for flows over obstacles are enabled in the `&statistics` namelist, described below;
 * scalars are not aware of the obstacles yet.
@@ -447,13 +447,39 @@ is_les = F, sgs_model = 'wale', sgs_coeff = -1.
 * `'smagorinsky'`: Smagorinsky model, without any wall damping and therefore not suited for wall-bounded flows; default coefficient `0.1`;
 * `'constant'`: uniform eddy viscosity equal to `sgs_coeff`, for testing purposes.
 
-The WALE and Vreman models vanish in laminar shear flows and near no-slip walls without a damping function. The eddy viscosity is set to zero at no-slip walls and at the surface of obstacles, so the wall shear stress remains purely molecular: **there is no wall model**, and the near-wall region must be resolved.
+The WALE and Vreman models vanish in laminar shear flows and near no-slip walls without a damping function. The eddy viscosity is set to zero at no-slip walls and at the surface of obstacles, so the wall shear stress there remains purely molecular, and the near-wall region must be resolved unless a wall model is used (see the `&wall_model` namelist below).
 
 Some remarks:
 
-* LES requires explicit diffusion (`is_impdiff = F`); the SGS term is integrated explicitly in time, and the time step restriction accounts for the eddy viscosity;
+* the SGS term is integrated explicitly in time, also with implicit molecular diffusion, and the time step restriction accounts for the eddy viscosity;
 * the maximum eddy viscosity, normalized by the molecular one, is reported every `icheck` time steps;
 * scalars do not have an SGS model yet.
+
+# About the `&wall_model` namelist under `input.nml`
+
+This optional namelist enables a **wall model** for large-eddy simulations that do not resolve the near-wall region. The values below are the default ones, in case the namelist is not specified in the input file.
+
+```fortran
+&wall_model
+is_wall_model = F
+wm_type = 'rough', wm_z0 = 1.e-4
+wm_kappa = 0.41, wm_b = 5.2
+is_wm_wall(0:1) = F, F
+/
+```
+
+`is_wall_model`, if `.true.`, computes the wall shear stress from the logarithmic law of the wall, using the tangential velocity at the first grid node off the wall, half a grid cell away from it. `wm_type` selects the **law of the wall**:
+
+* `'rough'`: fully rough wall with roughness length `wm_z0`, $|u_t|/u_\tau = \ln(d/z_0)/\kappa$; the first grid node must be well above `wm_z0`;
+* `'smooth'`: smooth wall, $|u_t|/u_\tau = \ln(d\,u_\tau/\nu)/\kappa + B$, solved iteratively for the friction velocity.
+
+`wm_kappa` and `wm_b` are the von Kármán constant $\kappa$ and the intercept $B$.
+
+The modeled stress is applied at **the surface of the obstacles**, if there are any (see the `&obstacles` namelist), and at **the lower and/or upper domain walls along `z`** selected with `is_wm_wall(0:1)`. At a modeled domain wall, zero-gradient boundary conditions (`'N'`) must be prescribed for the two tangential velocity components, and a Dirichlet one (`'D'`) for the wall-normal component: the regular discretization then yields no shear stress at the wall, and the modeled one is added as a source term in the first grid cell.
+
+The file `data/wall_model.out` is written every `iout0d` time steps or `tout0d` time units, with the time and the three components of the modeled force on the obstacles and on the modeled domain walls, per unit area of the `x`-`y` plane.
+
+The wall model requires explicit diffusion (`is_impdiff = F`).
 
 # About the `&statistics` namelist under `input.nml`
 

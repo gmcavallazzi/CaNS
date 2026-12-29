@@ -19,6 +19,7 @@ module mod_rk
   use mod_scal , only: scal,cmpt_scalflux,scalar
   use mod_sgs  , only: is_les,sgs_diff
   use mod_utils, only: bulk_mean
+  use mod_wmodel, only: is_wall_model,wm_flux
   use mod_types
   implicit none
   public rk,rk_scal,bulk_forcing_wall_shear
@@ -161,7 +162,12 @@ module mod_rk
       !
       call sgs_diff(n,nh_v,nh_g,dli,dzci,dzfi,u,v,w,dudtrk,dvdtrk,dwdtrk)
     end if
-    if(is_obstacles) then
+    if(is_wall_model) then
+      !
+      ! modeled shear stress at the surface of the obstacles and at the modeled domain walls
+      !
+      call wm_flux(n,nh_v,nh_g,dli,dzci,dzfi,visc,u,v,w,dudtrk,dvdtrk,dwdtrk)
+    else if(is_obstacles) then
       !
       ! put the no-slip plane on the surface of the obstacles
       !
@@ -326,7 +332,7 @@ module mod_rk
       ! the forcing acts on the fluid nodes only (the solid ones are set to zero again
       ! before the pressure projection)
       !
-      call obst_enforce(n,nh_v,u,v,w)
+      call obst_enforce(n,nh_v,nh_g,dli,dzci,dzfi,u,v,w)
     end if
     call cmpt_bulk_forcing(n,nh_v,nh_g,is_forced,velf,grid_vol_ratio_c,grid_vol_ratio_f,u,v,w,f)
     if(is_obstacles) f(:) = f(:)/obst_fluid_frac(:)
