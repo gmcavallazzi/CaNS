@@ -74,7 +74,7 @@ program cans
                                  obst_enforce,obst_leak,obst_forces,obst_force_total,init_obstacles_none
   use mod_sanity         , only: test_sanity_input,test_sanity_solver
   use mod_scal           , only: scalar,initialize_scalars,bulk_forcing_s
-  use mod_sources        , only: nsources,read_sources_input,init_sources,add_sources
+  use mod_sources        , only: nsources,read_sources_input,init_sources,add_sources,wall_sources
   use mod_sgs            , only: is_les,read_sgs_input,init_sgs,cmpt_nut,sgs_dtmax
   use mod_solve_helmholtz, only: solve_helmholtz,rhs_bound
   use mod_stats          , only: is_stats,read_stats_input,init_stats,stats_sample,stats_sample_scal,stats_save,is_stats_due
@@ -325,7 +325,7 @@ program cans
                         is_impdiff.or.is_bulk_forcing_wall_shear)
   end if
   if((is_les.or.is_wall_model.or.nsources > 0).and..not.is_obstacles) call init_obstacles_none(n)
-  if(nsources > 0) call init_sources(nscal,lo,hi,dl,zc_g,dzf_g,nh_g)
+  if(nsources > 0) call init_sources(nscal,lo,hi,dl,zc_g,dzf_g,nh_g,cbcpre(0,3) /= 'P'.and..not.is_impdiff)
   if(is_les) call init_sgs(n,cbcvel)
   if(is_wall_model) call init_wmodel(nh_g,dl,dzf_g,ng,cbcvel,is_bound,is_impdiff)
   !
@@ -454,6 +454,7 @@ program cans
     s => scalars(iscal)
     !$acc enter data copyin(s%val,s%dsdtrko) async(1)
     call boundp(s%cbc,n,nh_s,nh_g,s%bc,nb,is_bound,dl,dzc,s%val)
+    if(nsources > 0) call wall_sources(iscal,nh_s,s%val)
   end do
   !$acc wait
   !
@@ -519,6 +520,7 @@ program cans
                                s%lambdaxy,s%a,s%b,s%c,s%rhsb%x,s%rhsb%y,s%rhsb%z,is_bound,s%cbc,['c','c','c'],s%val)
         end if
         call boundp(s%cbc,n,nh_s,nh_g,s%bc,nb,is_bound,dl,dzc,s%val)
+        if(nsources > 0) call wall_sources(iscal,nh_s,s%val)
       end do
       if(is_bulk_forcing_wall_shear) then
         tauo(:,:,:) = tau(:,:,:)

@@ -404,6 +404,20 @@ src_iscal(2) = 1, src_boxes(:,2) = 1.,1.2, 3.0,3.2,  0.,0.1, src_rate(2) = 0.5
 
 `nsources` is the number of sources (zero by default). Source `i` releases the scalar with index `src_iscal(i)` in the grid cells whose centers fall inside the box with extents `src_boxes(:,i)`, ordered as `x0, x1, y0, y1, z0, z1`. `src_rate(i)` is the **total rate of release** (amount of scalar per unit time), which is distributed uniformly over the volume of those cells, excluding the ones inside obstacles; the amount released therefore does not depend on how well the grid resolves the box.
 
+A source acts in one of three ways, selected by `src_type(i)`:
+
+* `'rate'` (default): release at a constant total rate, as described above;
+* `'relax'`: the scalar is **relaxed towards the value** `src_value(i)` in the fluid cells of the box, with the time scale `src_tau(i)`, i.e., $\mathrm{d}s/\mathrm{d}t = -(s-s_0)/\tau$ is added to the transport equation and integrated exactly over each substep; with `src_tau(i) = 0` (default) the scalar is held at that value. A box that spans a cross-section of a periodic domain, with `src_value(i) = 0`, **removes a plume before it re-enters the domain** through the periodic boundaries, without changing the flow. Since the scalar is advected with central differences, a few adjacent boxes with a decreasing time scale, so that the scalar decays over several grid cells, avoid grid-scale oscillations upstream of the box;
+* `'wall'`: the scalar is **held at the value** `src_value(i)` **on the part of the lower wall** ($z=0$) under the box (the extents along `z` are not used), overriding there the boundary condition prescribed in the `&scalar` namelist. This represents a surface that releases the scalar at a fixed concentration, or a heated patch of the ground. It requires a non-periodic `z` direction and explicit diffusion.
+
+```fortran
+&scalar_sources
+nsources = 2
+src_iscal(1) = 1, src_type(1) = 'wall' , src_boxes(:,1) = 2.,6., 2.,6., 0.,0., src_value(1) = 1.
+src_iscal(2) = 1, src_type(2) = 'relax', src_boxes(:,2) = 0.,1., 0.,8., 0.,4., src_value(2) = 0., src_tau(2) = 0.02
+/
+```
+
 # About the `&obstacles` namelist under `input.nml`
 
 This optional namelist adds **solid obstacles** to the flow, e.g., to simulate the flow over an array of buildings. The values below are the default ones, in case the namelist is not specified in the input file.

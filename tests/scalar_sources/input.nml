@@ -1,0 +1,46 @@
+&dns
+ng(1:3) = 8, 8, 16
+l(1:3) = 1., 1., 1.
+gtype = 1, gr = 0.
+cfl = 0.95, dtmax = 1.e5, dt_f = 5.e-4
+visci = 1.
+inivel = 'zer'
+is_wallturb = F
+nstep = 4000, time_max = 100., tw_max = 0.1
+stop_type(1:3) = T, F, F
+restart = F, is_overwrite_save = T, nsaves_max = 0
+icheck = 100, iout0d = 100, iout1d = 4000, iout2d = 0, iout3d = 0, isave = 4000
+cbcvel(0:1,1:3,1) = 'P','P',  'P','P',  'D','D'
+cbcvel(0:1,1:3,2) = 'P','P',  'P','P',  'D','D'
+cbcvel(0:1,1:3,3) = 'P','P',  'P','P',  'D','D'
+cbcpre(0:1,1:3)   = 'P','P',  'P','P',  'N','N'
+bcvel(0:1,1:3,1) =  0.,0.,   0.,0.,   0.,0.
+bcvel(0:1,1:3,2) =  0.,0.,   0.,0.,   0.,0.
+bcvel(0:1,1:3,3) =  0.,0.,   0.,0.,   0.,0.
+bcpre(0:1,1:3)   =  0.,0.,   0.,0.,   0.,0.
+bforce(1:3) = 0., 0., 0.
+is_forced(1:3) = F, F, F
+velf(1:3) = 0., 0., 0.
+dims(1:2) = 2, 1, ipencil_axis = 1
+nscal = 2
+/
+
+&cudecomp
+cudecomp_t_comm_backend = 0, cudecomp_is_t_enable_nccl = T, cudecomp_is_t_enable_nvshmem = T
+cudecomp_h_comm_backend = 0, cudecomp_is_h_enable_nccl = T, cudecomp_is_h_enable_nvshmem = T
+/
+
+&scalar
+iniscal(1:2)           = 'zer', 'zer'
+alphai(1:2)            = 1., 1.
+cbcscal(0:1,1:3,1)     = 'P','P',  'P','P',  'N','D'
+cbcscal(0:1,1:3,2)     = 'P','P',  'P','P',  'N','N'
+bcscal(0:1,1:3,1)      =  0.,0. ,   0.,0. ,   0.,0.
+bcscal(0:1,1:3,2)      =  0.,0. ,   0.,0. ,   0.,0.
+/
+
+&scalar_sources
+nsources = 2
+src_iscal(1) = 1, src_type(1) = 'wall' , src_boxes(:,1) = 0.,1., 0.,1., 0.,0., src_value(1) = 1.
+src_iscal(2) = 2, src_type(2) = 'relax', src_boxes(:,2) = 0.,1., 0.,1., 0.,1., src_value(2) = 2., src_tau(2) = 0.5
+/
