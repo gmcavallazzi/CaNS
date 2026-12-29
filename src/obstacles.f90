@@ -33,7 +33,7 @@ module mod_obstacles
   implicit none
   private
   public is_obstacles,obst_niter,obst_fluid_frac,psi, &
-         read_obstacles_input,init_obstacles, &
+         read_obstacles_input,init_obstacles,init_obstacles_none, &
          obst_enforce,obst_wall_flux,obst_leak,obst_forces
   !
   integer, parameter :: nh_o = 2         ! halo width of the solid marker
@@ -273,6 +273,19 @@ module mod_obstacles
       end if
     end function is_in_range
   end subroutine init_obstacles
+  !
+  subroutine init_obstacles_none(n)
+    !
+    ! solid marker of a domain without obstacles, for the routines
+    ! that take it into account in any case (e.g., the SGS stresses)
+    !
+    implicit none
+    integer, intent(in), dimension(3) :: n
+    if(allocated(psi)) return
+    allocate(psi(1-nh_o:n(1)+nh_o,1-nh_o:n(2)+nh_o,1-nh_o:n(3)+nh_o))
+    psi(:,:,:) = 0.
+    !$acc enter data copyin(psi)
+  end subroutine init_obstacles_none
   !
   subroutine obst_enforce(n,nh,u,v,w)
     !

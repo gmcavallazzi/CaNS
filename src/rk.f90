@@ -17,6 +17,7 @@ module mod_rk
   use mod_obstacles, only: is_obstacles,obst_fluid_frac,obst_enforce,obst_wall_flux
   use mod_param, only: is_impdiff,is_impdiff_1d,is_boussinesq_buoyancy,is_fast_mom_kernels
   use mod_scal , only: scal,cmpt_scalflux,scalar
+  use mod_sgs  , only: is_les,sgs_diff
   use mod_utils, only: bulk_mean
   use mod_types
   implicit none
@@ -154,6 +155,12 @@ module mod_rk
       call momz_a(n(1),n(2),n(3),nh_v,nh_g,dli(1),dli(2),dzci,dzfi,u,v,w,dwdtrk)
     end if
     !
+    if(is_les) then
+      !
+      ! divergence of the SGS stress
+      !
+      call sgs_diff(n,nh_v,nh_g,dli,dzci,dzfi,u,v,w,dudtrk,dvdtrk,dwdtrk)
+    end if
     if(is_obstacles) then
       !
       ! put the no-slip plane on the surface of the obstacles

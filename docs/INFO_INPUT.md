@@ -430,6 +430,31 @@ Some remarks:
 
 See `examples/urban_cubes` for the staggered array of cubes of Coceal *et al.*, *Boundary-Layer Meteorol.* 121, 491-519 (2006).
 
+# About the `&les` namelist under `input.nml`
+
+This optional namelist enables **large-eddy simulations** with an eddy-viscosity subgrid-scale (SGS) model. The values below are the default ones, in case the namelist is not specified in the input file.
+
+```fortran
+&les
+is_les = F, sgs_model = 'wale', sgs_coeff = -1.
+/
+```
+
+`is_les`, if `.true.`, adds the divergence of the SGS stress, $\tau_{ij} = \nu_t\left(\partial_j u_i + \partial_i u_j\right)$, to the momentum equations. `sgs_model` selects the **closure for the eddy viscosity** $\nu_t$, and `sgs_coeff` its coefficient; a negative value selects the default one of the model:
+
+* `'wale'`: WALE model of Nicoud & Ducros, *Flow Turbul. Combust.* 62, 183-200 (1999); default coefficient `0.325`;
+* `'vreman'`: model of Vreman, *Phys. Fluids* 16, 3670-3681 (2004); default coefficient `0.07`;
+* `'smagorinsky'`: Smagorinsky model, without any wall damping and therefore not suited for wall-bounded flows; default coefficient `0.1`;
+* `'constant'`: uniform eddy viscosity equal to `sgs_coeff`, for testing purposes.
+
+The WALE and Vreman models vanish in laminar shear flows and near no-slip walls without a damping function. The eddy viscosity is set to zero at no-slip walls and at the surface of obstacles, so the wall shear stress remains purely molecular: **there is no wall model**, and the near-wall region must be resolved.
+
+Some remarks:
+
+* LES requires explicit diffusion (`is_impdiff = F`); the SGS term is integrated explicitly in time, and the time step restriction accounts for the eddy viscosity;
+* the maximum eddy viscosity, normalized by the molecular one, is reported every `icheck` time steps;
+* scalars do not have an SGS model yet.
+
 # About the `&statistics` namelist under `input.nml`
 
 This optional namelist enables the computation of **run-time averages**. The values below are the default ones, in case the namelist is not specified in the input file.

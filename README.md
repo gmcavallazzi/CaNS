@@ -40,6 +40,7 @@ Some features are:
  * [diezDecomp](https://github.com/Rafael10Diez/diezDecomp) pencil decomposition library for distributed memory calculations on various GPU/CPU hardware platforms
  * [2DECOMP&FFT](https://github.com/xcompact3d/2decomp-fft) library used for performing global data transpositions on CPUs and some of the data I/O
  * GPU acceleration using OpenACC directives (and option to switch to OpenMP target offload in the [`openmp-port` branch](https://github.com/CaNS-World/CaNS/tree/openmp-port))
+ * Large-eddy simulation with the WALE or Vreman eddy-viscosity models
  * Grid-aligned solid obstacles (e.g., arrays of cubes or buildings), compatible with the FFT-based Poisson solver
  * A different canonical flow can be simulated just by changing the input files
 

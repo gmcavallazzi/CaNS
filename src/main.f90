@@ -71,9 +71,10 @@ program cans
                                  is_mask_divergence_check, &
                                  nh_v,nh_p,nh_s,nh_g
   use mod_obstacles      , only: is_obstacles,obst_niter,read_obstacles_input,init_obstacles, &
-                                 obst_enforce,obst_leak,obst_forces
+                                 obst_enforce,obst_leak,obst_forces,init_obstacles_none
   use mod_sanity         , only: test_sanity_input,test_sanity_solver
   use mod_scal           , only: scalar,initialize_scalars,bulk_forcing_s
+  use mod_sgs            , only: is_les,read_sgs_input,init_sgs,cmpt_nut,sgs_dtmax
   use mod_solve_helmholtz, only: solve_helmholtz,rhs_bound
   use mod_stats          , only: is_stats,read_stats_input,init_stats,stats_sample,stats_save,is_stats_due
 #if !defined(_OPENACC)
@@ -162,6 +163,7 @@ program cans
   integer :: iter
   real(rp) :: leak
   real(rp), dimension(3) :: fp_obst,fv_obst
+  real(rp) :: dt_sgs,nut_max
   !
   call MPI_INIT(ierr)
   call MPI_COMM_RANK(MPI_COMM_WORLD,myid,ierr)
@@ -171,6 +173,7 @@ program cans
   call read_input(myid)
   call read_obstacles_input()
   call read_stats_input()
+  call read_sgs_input()
   !
   ! initialize MPI/OpenMP
   !
@@ -316,6 +319,10 @@ program cans
   if(is_obstacles) then
     call init_obstacles(ng,lo,hi,l,dl,zc_g,zf_g,dzc_g,dzf_g,nh_g,[(cbcpre(0,k)//cbcpre(1,k) == 'PP',k=1,3)], &
                         is_impdiff.or.is_bulk_forcing_wall_shear)
+  end if
+  if(is_les) then
+    if(.not.is_obstacles) call init_obstacles_none(n)
+    call init_sgs(n,cbcvel,is_impdiff)
   end if
   !
   ! initialize Poisson solver
@@ -465,6 +472,11 @@ program cans
   end if
   !
   call chkdt(n,nh_v,nh_g,dl,dzci,dzfi,visc,alpha_max,u,v,w,dt_cfl)
+  if(is_les) then
+    call cmpt_nut(n,nh_v,nh_g,dl,dli,dzc,dzf,dzci,nb,is_bound,u,v,w)
+    call sgs_dtmax(n,nh_g,dli,dzfi,visc,dt_sgs,nut_max)
+    dt_cfl = min(dt_cfl,dt_sgs)
+  end if
   dt = merge(dt_f,min(cfl*dt_cfl,dtmax),dt_f > 0.)
   if(myid == 0) print*, 'dt_cfl = ', dt_cfl, 'dt = ', dt
   dti = 1./dt
@@ -507,6 +519,7 @@ program cans
         tauo(:,:,:) = tau(:,:,:)
         call cmpt_wallshear(n,nh_v,nh_g,is_forced,is_bound,l,dli,dzci,dzfi,visc,u,v,w,tau(:,:,1),tau(:,:,2),tau(:,:,3))
       end if
+      if(is_les) call cmpt_nut(n,nh_v,nh_g,dl,dli,dzc,dzf,dzci,nb,is_bound,u,v,w)
       call rk(rkcoeff(:,irk),n,nh_v,nh_p,nh_g,dli,dzci,dzfi,grid_vol_ratio_c,grid_vol_ratio_f,dt,visc,p, &
               is_forced_rk,velf,bforce,gacc,beta,scalars,dudtrko,dvdtrko,dwdtrko,u,v,w,f)
       if(is_impdiff) then
@@ -557,6 +570,11 @@ program cans
     if(icheck > 0.and.mod(istep,max(icheck,1)) == 0) then
       if(myid == 0) print*, 'Checking stability and divergence...'
       call chkdt(n,nh_v,nh_g,dl,dzci,dzfi,visc,alpha_max,u,v,w,dt_cfl)
+      if(is_les) then
+        call sgs_dtmax(n,nh_g,dli,dzfi,visc,dt_sgs,nut_max)
+        dt_cfl = min(dt_cfl,dt_sgs)
+        if(myid == 0) print*, 'Maximum eddy viscosity (over the molecular one) = ', nut_max/visc
+      end if
       dt = merge(dt_f,min(cfl*dt_cfl,dtmax),dt_f > 0.)
       if(myid == 0) print*, 'dt_cfl = ', dt_cfl, 'dt = ', dt
       dti = 1./dt
