@@ -74,6 +74,7 @@ program cans
                                  obst_enforce,obst_leak,obst_forces,obst_force_total,init_obstacles_none
   use mod_sanity         , only: test_sanity_input,test_sanity_solver
   use mod_scal           , only: scalar,initialize_scalars,bulk_forcing_s
+  use mod_ibm            , only: is_ibm,ibm_niter,read_ibm_input,init_ibm,ibm_force,ibm_slip,ibm_force_total,ibm_iters
   use mod_sources        , only: nsources,read_sources_input,init_sources,add_sources
   use mod_sgs            , only: is_les,read_sgs_input,init_sgs,cmpt_nut,sgs_dtmax
   use mod_solve_helmholtz, only: solve_helmholtz,rhs_bound
@@ -165,6 +166,8 @@ program cans
   integer :: iter
   real(rp) :: leak
   real(rp), dimension(3) :: fp_obst,fv_obst,fvr_obst,ft_obst
+  real(rp), dimension(3) :: ft_ibm
+  real(rp) :: slip_max,slip_rms
   real(rp) :: dt_sgs,nut_max
   !
   call MPI_INIT(ierr)
@@ -176,6 +179,7 @@ program cans
   call read_obstacles_input()
   call read_stats_input()
   call read_sources_input()
+  call read_ibm_input()
   call read_sgs_input()
   call read_wmodel_input()
   !
@@ -326,6 +330,9 @@ program cans
   end if
   if((is_les.or.is_wall_model.or.nsources > 0).and..not.is_obstacles) call init_obstacles_none(n)
   if(nsources > 0) call init_sources(nscal,lo,hi,dl,zc_g,dzf_g,nh_g)
+  if(is_ibm) then
+    call init_ibm(ng,lo,hi,l,dl,zc_g,zf_g,dzc_g,dzf_g,nh_g,[(cbcpre(0,k)//cbcpre(1,k) == 'PP',k=1,3)],is_impdiff)
+  end if
   if(is_les) call init_sgs(n,cbcvel)
   if(is_wall_model) call init_wmodel(nh_g,dl,dzf_g,ng,cbcvel,is_bound,is_impdiff)
   !
@@ -541,8 +548,9 @@ program cans
                                      grid_vol_ratio_c,grid_vol_ratio_f,visc,is_bound,is_forced,velf,bforce,tau,tauo,u,v,w,f)
       end if
       dpdl(:) = dpdl(:) + f(:)
-      do iter=1,obst_niter ! one sweep, unless there are obstacles
+      do iter=1,max(obst_niter,ibm_niter) ! one sweep, unless there are obstacles or immersed boundaries
         if(is_obstacles) call obst_enforce(n,nh_v,nh_g,dli,dzci,dzfi,u,v,w)
+        if(is_ibm) call ibm_force(n,nh_v,u,v,w)
         call bounduvw(cbcvel,n,nh_v,nh_g,bcvel,nb,is_bound,dl,dzc,dzf,u,v,w,.false.,-1)
         call fillps(n,nh_v,nh_p,nh_g,dli,dzfi,dtrki,u,v,w,pp)
         call updt_rhs_b(['c','c','c'],cbcpre,n,nh_p,is_bound,rhsbp%x,rhsbp%y,rhsbp%z,pp)
@@ -558,6 +566,7 @@ program cans
     dpdl(:)     = -dpdl(:)*dti
     fs(1:nscal) = fs(1:nscal)*dti
     if(is_obstacles) call obst_force_total(dt,bforce(:)-dpdl(:),l,ft_obst)
+    if(is_ibm) call ibm_force_total(dt,ft_ibm)
     if(is_stats_due(istep,time)) then
       call stats_sample(n,nh_v,nh_p,u,v,w,p)
       do iscal=1,nscal
@@ -651,6 +660,18 @@ program cans
         var(6:8) = fv_obst(1:3)/(l(1)*l(2))
         var(9:11) = ft_obst(1:3)/(l(1)*l(2))
         call out0d(trim(datadir)//'obstacles.out',11,var)
+      end if
+      if(is_ibm) then
+        !
+        ! residual velocity at the markers, force on the immersed bodies per unit
+        ! plan area, and number of iterations of the forcing of each component
+        !
+        call ibm_slip(n,nh_v,u,v,w,slip_max,slip_rms)
+        var(1)   = time
+        var(2:3) = [slip_max,slip_rms]
+        var(4:6) = ft_ibm(1:3)/(l(1)*l(2))
+        var(7:9) = 1._rp*ibm_iters(1:3)
+        call out0d(trim(datadir)//'ibm.out',9,var)
       end if
       if(is_wall_model) then
         !
