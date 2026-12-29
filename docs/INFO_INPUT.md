@@ -418,6 +418,8 @@ src_iscal(2) = 1, src_type(2) = 'relax', src_boxes(:,2) = 0.,1., 0.,8., 0.,4., s
 /
 ```
 
+See `examples/urban_cubes_area_source` for the dispersion from a ground-level area source in a staggered array of cubes of Boppana *et al.*, *Boundary-Layer Meteorol.* 135, 433-454 (2010), which uses both.
+
 # About the `&obstacles` namelist under `input.nml`
 
 This optional namelist adds **solid obstacles** to the flow, e.g., to simulate the flow over an array of buildings. The values below are the default ones, in case the namelist is not specified in the input file.

@@ -1,0 +1,69 @@
+&dns
+ng(1:3) = 256, 256, 112
+l(1:3) = 16., 16., 6.
+gtype = 2, gr = 1.5168380776
+cfl = 0.95, dtmax = 1.e5, dt_f = -1.
+visci = 920.
+inivel = 'hcl'
+is_wallturb = T
+nstep = 100000000, time_max = 280., tw_max = 0.1
+stop_type(1:3) = F, T, F
+restart = F, is_overwrite_save = T, nsaves_max = 0
+icheck = 10, iout0d = 50, iout1d = 2000, iout2d = 0, iout3d = 0, isave = 5000
+cbcvel(0:1,1:3,1) = 'P','P',  'P','P',  'D','N'
+cbcvel(0:1,1:3,2) = 'P','P',  'P','P',  'D','N'
+cbcvel(0:1,1:3,3) = 'P','P',  'P','P',  'D','D'
+cbcpre(0:1,1:3)   = 'P','P',  'P','P',  'N','N'
+bcvel(0:1,1:3,1) =  0.,0.,   0.,0.,   0.,0.
+bcvel(0:1,1:3,2) =  0.,0.,   0.,0.,   0.,0.
+bcvel(0:1,1:3,3) =  0.,0.,   0.,0.,   0.,0.
+bcpre(0:1,1:3)   =  0.,0.,   0.,0.,   0.,0.
+bforce(1:3) = 0.16666666666666666, 0., 0.
+is_forced(1:3) = F, F, F
+velf(1:3) = 0., 0., 0.
+dims(1:2) = 0, 0, ipencil_axis = 1
+nscal = 1
+/
+
+&cudecomp
+cudecomp_t_comm_backend = 0, cudecomp_is_t_enable_nccl = T, cudecomp_is_t_enable_nvshmem = T
+cudecomp_h_comm_backend = 0, cudecomp_is_h_enable_nccl = T, cudecomp_is_h_enable_nvshmem = T
+/
+
+&obstacles
+is_obstacles = T
+obst_type = 'cubes'
+obst_h = 1., obst_n(1:2) = 8, 8, obst_layout = 'staggered'
+obst_niter = 2
+/
+
+&statistics
+is_stats = T, istats = 10, tstats = 80.
+/
+
+&les
+is_les = T, sgs_model = 'wale'
+sgs_prt = 0.9
+/
+
+&scalar
+iniscal(:)             = 'zer'
+alphai(:)              = 2101.28
+cbcscal(0:1,1:3,:)     = 'P','P',  'P','P',  'N','N'
+bcscal(0:1,1:3,:)      =  0.,0. ,   0.,0. ,   0.,0.
+/
+
+! dispersion from an area source in a staggered array of cubes, as in the uniform-height case of
+! Boppana, Xie & Castro, Boundary-Layer Meteorol. 135, 433-454 (2010); lengths in cube heights and
+! velocities in friction velocities; the coordinates (x,y) of the paper map to (x+6.5, y+7.5):
+!  - source 1 holds the scalar at 1 on the patch -4 <= x,y <= 4 of the ground;
+!  - sources 2-5 remove the scalar over one cube height from the inlet plane of the paper (x = -5.5),
+!    with a rate that increases along the flow, so that the plume does not re-enter the periodic domain
+&scalar_sources
+nsources = 5
+src_iscal(1) = 1, src_type(1) = 'wall' , src_boxes(:,1) = 2.5 ,10.5, 3.5,11.5, 0.,1., src_value(1) = 1.
+src_iscal(2) = 1, src_type(2) = 'relax', src_boxes(:,2) = 1.  ,1.25, 0. ,16. , 0.,6., src_value(2) = 0., src_tau(2) = 0.1
+src_iscal(3) = 1, src_type(3) = 'relax', src_boxes(:,3) = 1.25,1.5 , 0. ,16. , 0.,6., src_value(3) = 0., src_tau(3) = 0.04
+src_iscal(4) = 1, src_type(4) = 'relax', src_boxes(:,4) = 1.5 ,1.75, 0. ,16. , 0.,6., src_value(4) = 0., src_tau(4) = 0.015
+src_iscal(5) = 1, src_type(5) = 'relax', src_boxes(:,5) = 1.75,2.  , 0. ,16. , 0.,6., src_value(5) = 0., src_tau(5) = 0.006
+/
