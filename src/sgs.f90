@@ -48,6 +48,7 @@ module mod_sgs
   character(len=1), dimension(0:1,3) :: cbcnut
   real(rp)        , dimension(0:1,3) ::  bcnut
   real(rp), allocatable, dimension(:,:,:) :: nut ! eddy viscosity at the cell centers, with one ghost cell
+  real(rp), allocatable, dimension(:) :: del2    ! square of the filter width, (dx*dy*dz)**(2/3)
   contains
   subroutine read_sgs_input()
     use, intrinsic :: iso_fortran_env, only: iostat_end
@@ -132,19 +133,26 @@ module mod_sgs
     real(rp) :: dx,dy,dz,dxi,dyi,coeff
     real(rp) :: g11,g12,g13,g21,g22,g23,g31,g32,g33
     real(rp) :: s2,sd2,tr,q11,q12,q13,q21,q22,q23,q31,q32,q33
-    real(rp) :: b11,b12,b13,b22,b23,b33,bb,aa,delta2,nu
+    real(rp) :: b11,b12,b13,b22,b23,b33,bb,aa,nu
     integer  :: i,j,k,imodel
     !
     dx = dl(1); dxi = dli(1)
     dy = dl(2); dyi = dli(2)
     coeff  = sgs_coeff
     imodel = isgs_model
+    if(.not.allocated(del2)) then
+      allocate(del2(n(3)))
+      do k=1,n(3)
+        del2(k) = (dx*dy*dzf(k))**(2._rp/3._rp)
+      end do
+      !$acc enter data copyin(del2)
+    end if
     !$acc parallel loop collapse(3) default(present) async(1) &
     !$acc private(dz,g11,g12,g13,g21,g22,g23,g31,g32,g33,s2,sd2,tr,q11,q12,q13,q21,q22,q23,q31,q32,q33) &
-    !$acc private(b11,b12,b13,b22,b23,b33,bb,aa,delta2,nu)
+    !$acc private(b11,b12,b13,b22,b23,b33,bb,aa,nu)
     !$OMP PARALLEL DO   COLLAPSE(3) DEFAULT(shared) &
     !$OMP PRIVATE(dz,g11,g12,g13,g21,g22,g23,g31,g32,g33,s2,sd2,tr,q11,q12,q13,q21,q22,q23,q31,q32,q33) &
-    !$OMP PRIVATE(b11,b12,b13,b22,b23,b33,bb,aa,delta2,nu)
+    !$OMP PRIVATE(b11,b12,b13,b22,b23,b33,bb,aa,nu)
     do k=1,n(3)
       do j=1,n(2)
         do i=1,n(1)
@@ -166,10 +174,9 @@ module mod_sgs
           !
           nu = 0._rp
           if(imodel == SGS_SMAGORINSKY .or. imodel == SGS_WALE) then
-            delta2 = (dx*dy*dz)**(2._rp/3._rp)
             s2 = g11**2 + g22**2 + g33**2 + 0.5_rp*((g12+g21)**2 + (g13+g31)**2 + (g23+g32)**2) ! S_ij*S_ij
             if(imodel == SGS_SMAGORINSKY) then
-              nu = coeff**2*delta2*sqrt(2._rp*s2)
+              nu = coeff**2*del2(k)*sqrt(2._rp*s2)
             else
               !
               ! Nicoud & Ducros, Flow Turbul. Combust. 62, 183-200 (1999)
@@ -185,7 +192,9 @@ module mod_sgs
               q33 = g31*g13 + g32*g23 + g33*g33
               tr  = (q11+q22+q33)/3._rp
               sd2 = (q11-tr)**2 + (q22-tr)**2 + (q33-tr)**2 + 0.5_rp*((q12+q21)**2 + (q13+q31)**2 + (q23+q32)**2)
-              nu  = coeff**2*delta2*sd2**1.5_rp/(s2**2.5_rp + sd2**1.25_rp + 1.e-30_rp)
+              ! (powers written with square roots, which are much cheaper)
+              !
+              nu  = coeff**2*del2(k)*sd2*sqrt(sd2)/(s2*s2*sqrt(s2) + sd2*sqrt(sqrt(sd2)) + 1.e-30_rp)
             end if
           else if(imodel == SGS_VREMAN) then
             !

@@ -17,7 +17,7 @@ module mod_wmodel
   !                           wall with roughness length z0;
   !   - `wm_type = 'smooth'`: |u_t|/u_tau = log(d*u_tau/visc)/kappa + B, for a
   !                           smooth wall, solved for u_tau with Newton-Raphson
-  !                           iterations as in CaLES.
+  !                           iterations.
   !
   ! it is applied
   !
@@ -47,6 +47,9 @@ module mod_wmodel
   real(rp), protected, dimension(3) :: wm_f_wall = 0. ! modeled force on the domain walls (last evaluation)
   logical , dimension(0:1) :: is_wm_bound ! modeled domain walls that this task touches
   logical  :: is_smooth
+  real(rp) :: cdx,cdy                         ! rough-wall drag coefficients of the faces normal to x and y
+  real(rp), allocatable, dimension(:) :: cdz ! and to z
+  logical , allocatable, dimension(:,:,:) :: is_near
   !$acc declare copyin(is_smooth,wm_z0,wm_kappa,wm_b)
   contains
   subroutine read_wmodel_input()
@@ -136,6 +139,32 @@ module mod_wmodel
     dxdy = 1._rp/(dxi*dyi)
     dhx  = 0.5_rp/dxi; dhy = 0.5_rp/dyi
     nz   = n(3)
+    if(.not.allocated(cdz)) then
+      allocate(cdz(nz))
+      cdx = 0.; cdy = 0.; cdz(:) = 0.
+      if(.not.is_smooth) then
+        cdx = (wm_kappa/log(dhx/wm_z0))**2
+        cdy = (wm_kappa/log(dhy/wm_z0))**2
+        do k=1,nz
+          cdz(k) = (wm_kappa/log(0.5_rp/dzfi(k)/wm_z0))**2
+        end do
+      end if
+      !$acc enter data copyin(cdz)
+      !
+      ! cells with a modeled surface in their neighborhood: the only ones where there is something to compute
+      !
+      allocate(is_near(n(1),n(2),nz))
+      do k=1,nz
+        do j=1,n(2)
+          do i=1,n(1)
+            is_near(i,j,k) = any(psi(i-1:i+1,j-1:j+1,k-1:k+1) > 0._rp) .or. &
+                             (is_wm_bound(0) .and. k == 1) .or. (is_wm_bound(1) .and. k == nz)
+          end do
+        end do
+      end do
+      !$acc enter data copyin(is_near)
+    end if
+    nz   = n(3)
     is_wm_lo = is_wm_bound(0)
     is_wm_up = is_wm_bound(1)
     fox = 0.; foy = 0.; foz = 0.
@@ -148,77 +177,79 @@ module mod_wmodel
     do k=1,n(3)
       do j=1,n(2)
         do i=1,n(1)
-          !
-          ! modeled domain walls below and/or above this cell
-          !
-          wall = 0._rp
-          if(is_wm_lo .and. k == 1 ) wall = wall + 1._rp
-          if(is_wm_up .and. k == nz) wall = wall + 1._rp
-          dhz = 0.5_rp/dzfi(k)
-          !
-          ! u: surfaces normal to y (tangential velocity (u,w)) and to z (tangential velocity (u,v))
-          !
-          fluid = (1._rp-psi(i,j,k))*(1._rp-psi(i+1,j,k))
-          ut  = u(i,j,k)
-          vt  = 0.25_rp*(v(i,j,k)+v(i+1,j,k)+v(i,j-1,k)+v(i+1,j-1,k))
-          wt  = 0.25_rp*(w(i,j,k)+w(i+1,j,k)+w(i,j,k-1)+w(i+1,j,k-1))
-          ha  = 0.5_rp*(psi(i,j-1,k)+psi(i+1,j-1,k) + psi(i,j+1,k)+psi(i+1,j+1,k))
-          hzm = 0.5_rp*(psi(i,j,k-1)+psi(i+1,j,k-1))
-          hzp = 0.5_rp*(psi(i,j,k+1)+psi(i+1,j,k+1))
-          tau = 0._rp
-          cz  = 0._rp
-          if(fluid*ha > 0._rp) then
-            um  = sqrt(ut**2+wt**2)
-            tau = fluid*ha*wm_coeff(um,dhy,visc)*ut*dyi
+          if(is_near(i,j,k)) then
+            !
+            ! modeled domain walls below and/or above this cell
+            !
+            wall = 0._rp
+            if(is_wm_lo .and. k == 1 ) wall = wall + 1._rp
+            if(is_wm_up .and. k == nz) wall = wall + 1._rp
+            dhz = 0.5_rp/dzfi(k)
+            !
+            ! u: surfaces normal to y (tangential velocity (u,w)) and to z (tangential velocity (u,v))
+            !
+            fluid = (1._rp-psi(i,j,k))*(1._rp-psi(i+1,j,k))
+            ut  = u(i,j,k)
+            vt  = 0.25_rp*(v(i,j,k)+v(i+1,j,k)+v(i,j-1,k)+v(i+1,j-1,k))
+            wt  = 0.25_rp*(w(i,j,k)+w(i+1,j,k)+w(i,j,k-1)+w(i+1,j,k-1))
+            ha  = 0.5_rp*(psi(i,j-1,k)+psi(i+1,j-1,k) + psi(i,j+1,k)+psi(i+1,j+1,k))
+            hzm = 0.5_rp*(psi(i,j,k-1)+psi(i+1,j,k-1))
+            hzp = 0.5_rp*(psi(i,j,k+1)+psi(i+1,j,k+1))
+            tau = 0._rp
+            cz  = 0._rp
+            if(fluid*ha > 0._rp) then
+              um  = sqrt(ut**2+wt**2)
+              tau = fluid*ha*wm_coeff(um,dhy,visc,cdy)*ut*dyi
+            end if
+            if(fluid*(hzm+hzp+wall) > 0._rp) then
+              um  = sqrt(ut**2+vt**2)
+              cz  = fluid*wm_coeff(um,dhz,visc,cdz(k))*ut
+              tau = tau + (hzm+hzp)*cz*dzfi(k)
+            end if
+            fox = fox + tau*dxdy/dzfi(k)
+            fwx = fwx + wall*cz*dxdy
+            dudt(i,j,k) = dudt(i,j,k) - tau - wall*cz*dzfi(k) + &
+                          fluid*visc*ut*(ha*dyi2 + (hzm*dzci(k-1)+hzp*dzci(k))*dzfi(k))
+            !
+            ! v: surfaces normal to x (tangential velocity (v,w)) and to z (tangential velocity (u,v))
+            !
+            fluid = (1._rp-psi(i,j,k))*(1._rp-psi(i,j+1,k))
+            vt  = v(i,j,k)
+            ut  = 0.25_rp*(u(i,j,k)+u(i-1,j,k)+u(i,j+1,k)+u(i-1,j+1,k))
+            wt  = 0.25_rp*(w(i,j,k)+w(i,j+1,k)+w(i,j,k-1)+w(i,j+1,k-1))
+            ha  = 0.5_rp*(psi(i-1,j,k)+psi(i-1,j+1,k) + psi(i+1,j,k)+psi(i+1,j+1,k))
+            hzm = 0.5_rp*(psi(i,j,k-1)+psi(i,j+1,k-1))
+            hzp = 0.5_rp*(psi(i,j,k+1)+psi(i,j+1,k+1))
+            tau = 0._rp
+            cz  = 0._rp
+            if(fluid*ha > 0._rp) then
+              um  = sqrt(vt**2+wt**2)
+              tau = fluid*ha*wm_coeff(um,dhx,visc,cdx)*vt*dxi
+            end if
+            if(fluid*(hzm+hzp+wall) > 0._rp) then
+              um  = sqrt(ut**2+vt**2)
+              cz  = fluid*wm_coeff(um,dhz,visc,cdz(k))*vt
+              tau = tau + (hzm+hzp)*cz*dzfi(k)
+            end if
+            foy = foy + tau*dxdy/dzfi(k)
+            fwy = fwy + wall*cz*dxdy
+            dvdt(i,j,k) = dvdt(i,j,k) - tau - wall*cz*dzfi(k) + &
+                          fluid*visc*vt*(ha*dxi2 + (hzm*dzci(k-1)+hzp*dzci(k))*dzfi(k))
+            !
+            ! w: surfaces normal to x (tangential velocity (v,w)) and to y (tangential velocity (u,w))
+            !
+            fluid = (1._rp-psi(i,j,k))*(1._rp-psi(i,j,k+1))
+            wt  = w(i,j,k)
+            ut  = 0.25_rp*(u(i,j,k)+u(i-1,j,k)+u(i,j,k+1)+u(i-1,j,k+1))
+            vt  = 0.25_rp*(v(i,j,k)+v(i,j-1,k)+v(i,j,k+1)+v(i,j-1,k+1))
+            ha  = 0.5_rp*(psi(i-1,j,k)+psi(i-1,j,k+1) + psi(i+1,j,k)+psi(i+1,j,k+1))
+            hb  = 0.5_rp*(psi(i,j-1,k)+psi(i,j-1,k+1) + psi(i,j+1,k)+psi(i,j+1,k+1))
+            tau = 0._rp
+            if(fluid*ha > 0._rp) tau = tau + fluid*ha*wm_coeff(sqrt(vt**2+wt**2),dhx,visc,cdx)*wt*dxi
+            if(fluid*hb > 0._rp) tau = tau + fluid*hb*wm_coeff(sqrt(ut**2+wt**2),dhy,visc,cdy)*wt*dyi
+            foz = foz + tau*dxdy/dzci(k)
+            dwdt(i,j,k) = dwdt(i,j,k) - tau + fluid*visc*wt*(ha*dxi2 + hb*dyi2)
           end if
-          if(fluid*(hzm+hzp+wall) > 0._rp) then
-            um  = sqrt(ut**2+vt**2)
-            cz  = fluid*wm_coeff(um,dhz,visc)*ut
-            tau = tau + (hzm+hzp)*cz*dzfi(k)
-          end if
-          fox = fox + tau*dxdy/dzfi(k)
-          fwx = fwx + wall*cz*dxdy
-          dudt(i,j,k) = dudt(i,j,k) - tau - wall*cz*dzfi(k) + &
-                        fluid*visc*ut*(ha*dyi2 + (hzm*dzci(k-1)+hzp*dzci(k))*dzfi(k))
-          !
-          ! v: surfaces normal to x (tangential velocity (v,w)) and to z (tangential velocity (u,v))
-          !
-          fluid = (1._rp-psi(i,j,k))*(1._rp-psi(i,j+1,k))
-          vt  = v(i,j,k)
-          ut  = 0.25_rp*(u(i,j,k)+u(i-1,j,k)+u(i,j+1,k)+u(i-1,j+1,k))
-          wt  = 0.25_rp*(w(i,j,k)+w(i,j+1,k)+w(i,j,k-1)+w(i,j+1,k-1))
-          ha  = 0.5_rp*(psi(i-1,j,k)+psi(i-1,j+1,k) + psi(i+1,j,k)+psi(i+1,j+1,k))
-          hzm = 0.5_rp*(psi(i,j,k-1)+psi(i,j+1,k-1))
-          hzp = 0.5_rp*(psi(i,j,k+1)+psi(i,j+1,k+1))
-          tau = 0._rp
-          cz  = 0._rp
-          if(fluid*ha > 0._rp) then
-            um  = sqrt(vt**2+wt**2)
-            tau = fluid*ha*wm_coeff(um,dhx,visc)*vt*dxi
-          end if
-          if(fluid*(hzm+hzp+wall) > 0._rp) then
-            um  = sqrt(ut**2+vt**2)
-            cz  = fluid*wm_coeff(um,dhz,visc)*vt
-            tau = tau + (hzm+hzp)*cz*dzfi(k)
-          end if
-          foy = foy + tau*dxdy/dzfi(k)
-          fwy = fwy + wall*cz*dxdy
-          dvdt(i,j,k) = dvdt(i,j,k) - tau - wall*cz*dzfi(k) + &
-                        fluid*visc*vt*(ha*dxi2 + (hzm*dzci(k-1)+hzp*dzci(k))*dzfi(k))
-          !
-          ! w: surfaces normal to x (tangential velocity (v,w)) and to y (tangential velocity (u,w))
-          !
-          fluid = (1._rp-psi(i,j,k))*(1._rp-psi(i,j,k+1))
-          wt  = w(i,j,k)
-          ut  = 0.25_rp*(u(i,j,k)+u(i-1,j,k)+u(i,j,k+1)+u(i-1,j,k+1))
-          vt  = 0.25_rp*(v(i,j,k)+v(i,j-1,k)+v(i,j,k+1)+v(i,j-1,k+1))
-          ha  = 0.5_rp*(psi(i-1,j,k)+psi(i-1,j,k+1) + psi(i+1,j,k)+psi(i+1,j,k+1))
-          hb  = 0.5_rp*(psi(i,j-1,k)+psi(i,j-1,k+1) + psi(i,j+1,k)+psi(i,j+1,k+1))
-          tau = 0._rp
-          if(fluid*ha > 0._rp) tau = tau + fluid*ha*wm_coeff(sqrt(vt**2+wt**2),dhx,visc)*wt*dxi
-          if(fluid*hb > 0._rp) tau = tau + fluid*hb*wm_coeff(sqrt(ut**2+wt**2),dhy,visc)*wt*dyi
-          foz = foz + tau*dxdy/dzci(k)
-          dwdt(i,j,k) = dwdt(i,j,k) - tau + fluid*visc*wt*(ha*dxi2 + hb*dyi2)
         end do
       end do
     end do
@@ -230,34 +261,38 @@ module mod_wmodel
     call MPI_ALLREDUCE(MPI_IN_PLACE,wm_f_wall,3,MPI_REAL_RP,MPI_SUM,MPI_COMM_WORLD,ierr)
   end subroutine wm_flux
   !
-  pure real(rp) function wm_coeff(um,d,visc) result(c)
+  pure real(rp) function wm_coeff(um,d,visc,cd) result(c)
     !
     ! wall shear stress per unit tangential velocity, u_tau**2/|u_t|, from the
     ! magnitude of the tangential velocity `um` at a distance `d` from the wall
     !
     !$acc routine seq
     implicit none
-    real(rp), intent(in) :: um,d,visc
-    real(rp) :: utau,utau_old,f,fp,conv
+    real(rp), intent(in) :: um,d,visc,cd ! cd: rough-wall drag coefficient, (kappa/log(d/z0))**2
+    real(rp) :: re,y,ey,f
     integer  :: iter
     if(.not.is_smooth) then
-      c = (wm_kappa/log(d/wm_z0))**2*um
+      c = cd*um
     else
       !
-      ! Newton-Raphson iterations; the initial guess and the lower bound are those of CaLES
+      ! the log law, um/utau = log(d*utau/visc)/kappa + B, is solved for y = log(d*utau/visc)
+      ! with Newton-Raphson iterations: re*exp(-y) = y/kappa + B, with re = um*d/visc.
+      ! with this form and initial guess, five iterations converge to round-off whatever the
+      ! velocity. the lower bound of utau is that of CaLES
       !
-      utau = max(sqrt(um/d*visc),visc/d*exp(-wm_kappa*wm_b))
-      conv = 1._rp
-      iter = 0
-      do while(conv > 0.5e-4_rp .and. iter < 50)
-        utau_old = utau
-        f    = um/utau - log(d*utau/visc)/wm_kappa - wm_b
-        fp   = -(um/utau + 1._rp/wm_kappa)/utau
-        utau = abs(utau - f/fp)
-        conv = abs(utau/utau_old - 1._rp)
-        iter = iter + 1
+      re = um*d/visc
+      if(re < 400._rp) then
+        y = 0.5_rp*log(re + tiny(1._rp)) ! um/utau = d*utau/visc
+      else
+        y = log(re) - log(log(re)/wm_kappa)
+      end if
+      y  = max(y,-wm_kappa*wm_b)
+      do iter=1,5
+        ey = re*exp(-y)
+        f  = ey - y/wm_kappa - wm_b
+        y  = max(y + f/(ey + 1._rp/wm_kappa),-wm_kappa*wm_b)
       end do
-      c = utau**2/(um + tiny(1._rp))
+      c = (visc/d*exp(y))**2/(um + tiny(1._rp))
     end if
   end function wm_coeff
   !
