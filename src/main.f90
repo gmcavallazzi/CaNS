@@ -70,9 +70,12 @@ program cans
                                  is_poisson_dtdma, &
                                  is_mask_divergence_check, &
                                  nh_v,nh_p,nh_s,nh_g
+  use mod_obstacles      , only: is_obstacles,obst_niter,read_obstacles_input,init_obstacles, &
+                                 obst_enforce,obst_leak,obst_forces
   use mod_sanity         , only: test_sanity_input,test_sanity_solver
   use mod_scal           , only: scalar,initialize_scalars,bulk_forcing_s
   use mod_solve_helmholtz, only: solve_helmholtz,rhs_bound
+  use mod_stats          , only: is_stats,read_stats_input,init_stats,stats_sample,stats_save,is_stats_due
 #if !defined(_OPENACC)
   use mod_solver         , only: solver
 #else
@@ -156,6 +159,9 @@ program cans
   character(len=10), allocatable, dimension(:) :: c_io_vars
   integer :: k,kk
   logical :: is_done,kill
+  integer :: iter
+  real(rp) :: leak
+  real(rp), dimension(3) :: fp_obst,fv_obst
   !
   call MPI_INIT(ierr)
   call MPI_COMM_RANK(MPI_COMM_WORLD,myid,ierr)
@@ -163,6 +169,8 @@ program cans
   ! read parameter file
   !
   call read_input(myid)
+  call read_obstacles_input()
+  call read_stats_input()
   !
   ! initialize MPI/OpenMP
   !
@@ -303,6 +311,13 @@ program cans
   !
   call test_sanity_input(ng,dims,stop_type,cbcvel,cbcpre,bcvel,bcpre,is_forced)
   !
+  ! initialize the obstacles
+  !
+  if(is_obstacles) then
+    call init_obstacles(ng,lo,hi,l,dl,zc_g,zf_g,dzc_g,dzf_g,nh_g,[(cbcpre(0,k)//cbcpre(1,k) == 'PP',k=1,3)], &
+                        is_impdiff.or.is_bulk_forcing_wall_shear)
+  end if
+  !
   ! initialize Poisson solver
   !
   call initsolver(ng,nh_g,n_x_fft,n_y_fft,lo_z,hi_z,dli,dzci_g,dzfi_g,cbcpre,bcpre(:,:), &
@@ -420,6 +435,8 @@ program cans
     end if
   end if
   !$acc enter data copyin(u,v,w,p,pp,dudtrko,dvdtrko,dwdtrko)
+  if(is_stats) call init_stats(restart,datadir,io_ext,ng,nh_g,lo,hi)
+  if(is_obstacles.and..not.restart) call obst_enforce(n,nh_v,u,v,w)
   call bounduvw(cbcvel,n,nh_v,nh_g,bcvel,nb,is_bound,dl,dzc,dzf,u,v,w,restart)
   call boundp(cbcpre,n,nh_p,nh_g,bcpre,nb,is_bound,dl,dzc,p,1)
   do iscal=1,nscal
@@ -506,19 +523,23 @@ program cans
                                      grid_vol_ratio_c,grid_vol_ratio_f,visc,is_bound,is_forced,velf,bforce,tau,tauo,u,v,w,f)
       end if
       dpdl(:) = dpdl(:) + f(:)
-      call bounduvw(cbcvel,n,nh_v,nh_g,bcvel,nb,is_bound,dl,dzc,dzf,u,v,w,.false.,-1)
-      call fillps(n,nh_v,nh_p,nh_g,dli,dzfi,dtrki,u,v,w,pp)
-      call updt_rhs_b(['c','c','c'],cbcpre,n,nh_p,is_bound,rhsbp%x,rhsbp%y,rhsbp%z,pp)
-      call solver(n,nh_p,ng,arrplanp,normfftp,lambdaxyp,ap,bp,cp,cbcpre,['c','c','c'],pp,is_dtdma_update_p,ap_d,cp_d, &
-                  .not.is_impdiff)
-      call boundp(cbcpre,n,nh_p,nh_g,bcpre,nb,is_bound,dl,dzc,pp)
-      call correc(n,nh_v,nh_p,nh_g,dli,dzci,dtrk,pp,u,v,w)
-      call bounduvw(cbcvel,n,nh_v,nh_g,bcvel,nb,is_bound,dl,dzc,dzf,u,v,w,.true.,halos_correc(1),halos_correc(2))
-      call updatep(n,nh_p,nh_g,dli,dzci,dzfi,alpha,pp,p)
-      call boundp(cbcpre,n,nh_p,nh_g,bcpre,nb,is_bound,dl,dzc,p,1)
+      do iter=1,obst_niter ! one sweep, unless there are obstacles
+        if(is_obstacles) call obst_enforce(n,nh_v,u,v,w)
+        call bounduvw(cbcvel,n,nh_v,nh_g,bcvel,nb,is_bound,dl,dzc,dzf,u,v,w,.false.,-1)
+        call fillps(n,nh_v,nh_p,nh_g,dli,dzfi,dtrki,u,v,w,pp)
+        call updt_rhs_b(['c','c','c'],cbcpre,n,nh_p,is_bound,rhsbp%x,rhsbp%y,rhsbp%z,pp)
+        call solver(n,nh_p,ng,arrplanp,normfftp,lambdaxyp,ap,bp,cp,cbcpre,['c','c','c'],pp,is_dtdma_update_p,ap_d,cp_d, &
+                    .not.is_impdiff)
+        call boundp(cbcpre,n,nh_p,nh_g,bcpre,nb,is_bound,dl,dzc,pp)
+        call correc(n,nh_v,nh_p,nh_g,dli,dzci,dtrk,pp,u,v,w)
+        call bounduvw(cbcvel,n,nh_v,nh_g,bcvel,nb,is_bound,dl,dzc,dzf,u,v,w,.true.,halos_correc(1),halos_correc(2))
+        call updatep(n,nh_p,nh_g,dli,dzci,dzfi,alpha,pp,p)
+        call boundp(cbcpre,n,nh_p,nh_g,bcpre,nb,is_bound,dl,dzc,p,1)
+      end do
     end do
     dpdl(:)     = -dpdl(:)*dti
     fs(1:nscal) = fs(1:nscal)*dti
+    if(is_stats_due(istep,time)) call stats_sample(n,nh_v,nh_p,u,v,w,p)
     !
     ! check simulation stopping criteria
     !
@@ -541,6 +562,10 @@ program cans
       dti = 1./dt
       call chkdiv(lo,hi,nh_v,nh_g,l,dli,dzfi,u,v,w,divtot,divmax)
       if(myid == 0) print*, 'Velocity divergence norms: Mean = ', divtot, '| Maximum = ', divmax
+      if(is_obstacles) then
+        call obst_leak(n,nh_v,u,v,w,leak)
+        if(myid == 0) print*, 'Maximum velocity at the solid nodes = ', leak
+      end if
       if((divmax > small.and..not.is_mask_divergence_check).or.is_nan(divtot)) then
         if(myid == 0) print*, 'ERROR: maximum divergence is too large.'
         if(myid == 0) print*, 'Aborting...'
@@ -576,6 +601,20 @@ program cans
         var(5:7) = dpdl(1:3)
         var(8:10) = [meanvelu,meanvelv,meanvelw]
         call out0d(trim(datadir)//'forcing.out',10,var)
+      end if
+      !
+      if(is_obstacles) then
+        !
+        ! residual velocity at the solid nodes, and pressure and viscous forces
+        ! on the obstacles per unit plan area
+        !
+        call obst_leak(n,nh_v,u,v,w,leak)
+        call obst_forces(n,nh_v,nh_p,nh_g,dl,dli,dzc,dzf,dzci,dzfi,visc,u,v,w,p,fp_obst,fv_obst)
+        var(1)   = time
+        var(2)   = leak
+        var(3:5) = fp_obst(1:3)/(l(1)*l(2))
+        var(6:8) = fv_obst(1:3)/(l(1)*l(2))
+        call out0d(trim(datadir)//'obstacles.out',8,var)
       end if
       !
       do iscal=1,nscal
@@ -681,6 +720,7 @@ program cans
         call out0d(trim(datadir)//'log_checkpoints.out',3,var)
       end if
       if(myid == 0) print*, '*** Checkpoint saved at time = ', time, 'time step = ', istep, '. ***'
+      if(is_stats) call stats_save(datadir,io_ext,ng,nh_g,lo,hi,time,xc_g,yc_g,zc_g)
     end if
     if(is_timing) then
       !$acc wait(1)

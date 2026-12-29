@@ -14,6 +14,7 @@ module mod_rk
                        momx_d_xy,momy_d_xy,momz_d_xy, &
                        momx_d_z ,momy_d_z ,momz_d_z, &
                        mom_xyz_ad
+  use mod_obstacles, only: is_obstacles,obst_fluid_frac,obst_enforce,obst_wall_flux
   use mod_param, only: is_impdiff,is_impdiff_1d,is_boussinesq_buoyancy,is_fast_mom_kernels
   use mod_scal , only: scal,cmpt_scalflux,scalar
   use mod_utils, only: bulk_mean
@@ -151,6 +152,13 @@ module mod_rk
       call momx_a(n(1),n(2),n(3),nh_v,nh_g,dli(1),dli(2),dzfi,u,v,w,dudtrk)
       call momy_a(n(1),n(2),n(3),nh_v,nh_g,dli(1),dli(2),dzfi,u,v,w,dvdtrk)
       call momz_a(n(1),n(2),n(3),nh_v,nh_g,dli(1),dli(2),dzci,dzfi,u,v,w,dwdtrk)
+    end if
+    !
+    if(is_obstacles) then
+      !
+      ! put the no-slip plane on the surface of the obstacles
+      !
+      call obst_wall_flux(n,nh_v,nh_g,dli,dzci,dzfi,visc,u,v,w,dudtrk,dvdtrk,dwdtrk)
     end if
     !
 #if !defined(_LOOP_UNSWITCHING)
@@ -305,7 +313,16 @@ module mod_rk
     !
     ! compute bulk velocity forcing
     !
+    if(is_obstacles.and.any(is_forced(:))) then
+      !
+      ! the bulk velocity is the superficial one, with the solid nodes at rest;
+      ! the forcing acts on the fluid nodes only (the solid ones are set to zero again
+      ! before the pressure projection)
+      !
+      call obst_enforce(n,nh_v,u,v,w)
+    end if
     call cmpt_bulk_forcing(n,nh_v,nh_g,is_forced,velf,grid_vol_ratio_c,grid_vol_ratio_f,u,v,w,f)
+    if(is_obstacles) f(:) = f(:)/obst_fluid_frac(:)
     forcing_u = f(1)
     forcing_v = f(2)
     forcing_w = f(3)

@@ -390,6 +390,62 @@ which, in this example, defines a negative gravitational acceleration along `z` 
 
 Finally, **activate the buoyancy term** with `is_boussinesq_buoyancy = T` in the `&scalar` namelist.
 
+# About the `&obstacles` namelist under `input.nml`
+
+This optional namelist adds **solid obstacles** to the flow, e.g., to simulate the flow over an array of buildings. The values below are the default ones, in case the namelist is not specified in the input file.
+
+```fortran
+&obstacles
+is_obstacles = F
+obst_type = 'cubes'
+obst_h = 1., obst_n(1:2) = 2, 2, obst_layout = 'staggered'
+obst_niter = 1
+/
+```
+
+`is_obstacles`, if `.true.`, enables the obstacles, and `obst_type` selects **how the geometry is prescribed**:
+
+* `'cubes'`: an array of cubes of side `obst_h` on the lower wall, with `obst_n(1)` rows along `x` and `obst_n(2)` cubes per row. `obst_layout` is either `'aligned'` or `'staggered'`; in the latter case every second row is shifted by half a pitch along `y`, and `obst_n(1)` must be even.
+* `'boxes'`: a list of `obst_nboxes` boxes, each prescribed by its lower and upper bounds along `x`, `y`, and `z`:
+  ```fortran
+  obst_type = 'boxes', obst_nboxes = 2
+  obst_boxes(1:6,1) = 0.5,1.5, 0.5,1.5, 0.,1.
+  obst_boxes(1:6,2) = 2.5,3.5, 2.5,3.5, 0.,2.
+  ```
+  A box may straddle a periodic boundary (e.g., `3.5,4.5` along `x` in a domain with `l(1) = 4.`).
+* `'file'`: a map of building heights, read from the raw binary file `obst_file` (default `'obstacles.bin'`). The file contains `ng(1)*ng(2)` double-precision values, the heights at the cell centers, with `x` the fastest-varying index.
+
+**The geometry is aligned with the grid**: a grid cell is solid if its center is inside an obstacle, and there are no cut cells. Obstacle faces that do not coincide with grid cell faces are therefore snapped to the nearest ones; the code warns when the volume of the boxes on the grid differs from the nominal one.
+
+The velocity is set to zero at the faces of the solid cells before the pressure projection, and the no-slip condition for the velocity components that are tangential to an obstacle surface is imposed at the surface, with second-order accuracy. The Poisson equation is still solved over the whole domain with the FFT-based solver. The velocity field is therefore divergence-free, but a small residual velocity remains at the solid faces, which decreases with the time step. It is reported as `Maximum velocity at the solid nodes` every `icheck` time steps, and can be reduced by repeating the pressure projection **`obst_niter`** times per Runge-Kutta substep, at the cost of one extra Poisson solve per repetition.
+
+Some remarks:
+
+* obstacles require explicit diffusion (`is_impdiff = F`), and are not compatible with `is_bulk_forcing_wall_shear = T`;
+* a prescribed bulk velocity (`is_forced` and `velf`) is the *superficial* velocity, i.e., the flow rate over the whole cross section, solid cells included;
+* the file `data/obstacles.out` is written every `iout0d` time steps or `tout0d` time units, with the time, the maximum residual velocity at the solid faces, and the three components of the pressure force and of the viscous force that the fluid exerts on the obstacles, per unit area of the `x`-`y` plane;
+* plane-averaged profiles (`out1d`) are averaged over the whole plane, with the velocity inside the obstacles counting as zero;
+* run-time averages suited for flows over obstacles are enabled in the `&statistics` namelist, described below;
+* scalars are not aware of the obstacles yet.
+
+See `examples/urban_cubes` for the staggered array of cubes of Coceal *et al.*, *Boundary-Layer Meteorol.* 121, 491-519 (2006).
+
+# About the `&statistics` namelist under `input.nml`
+
+This optional namelist enables the computation of **run-time averages**. The values below are the default ones, in case the namelist is not specified in the input file.
+
+```fortran
+&statistics
+is_stats = F, istats = 10, tstats = 0.
+/
+```
+
+`is_stats`, if `.true.`, samples the flow every `istats` time steps, from the physical time `tstats` onward, and accumulates the time averages of the three velocity components, the pressure, and the six products of velocity components. All quantities are interpolated to the cell centers, and the averages are kept as **three-dimensional fields**, at the cost of ten additional arrays.
+
+The averages are written to `data/stats_<name>.<ext>` (`<name>` being `u`, `v`, `w`, `p`, `uu`, `vv`, `ww`, `uv`, `uw`, or `vw`) every time a checkpoint is saved; these files have the same format as a checkpoint file, with the number of samples in place of the time step number. When restarting a simulation, the averaging continues from these files if they exist in the `data/` folder, and starts from scratch otherwise.
+
+Keeping the averages in three dimensions allows for splitting the momentum flux into its Reynolds and dispersive parts in flows that are not homogeneous along the directions of a plane, such as the flow over obstacles. The script `utils/other_utilities/plane_averaged_stats/stats_profiles.py` computes the corresponding plane-averaged profiles along `z`.
+
 # About the `&numerics` namelist under `input.nml`
 
 This namelist defines parameters related to the numerical discretization and computational method. The values below are the default ones, in case the namelist is not specified in the input file.
