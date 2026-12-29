@@ -50,6 +50,8 @@ module mod_ibm
   real(rp)          , protected :: ibm_rtol  = 1.e-3         ! tolerance of the forcing, relative to the slip before it
   integer           , protected :: ibm_maxit = 200           ! maximum number of iterations of the forcing
   integer           , protected :: ibm_niter = 1             ! number of (force, project) sweeps
+  integer           , protected :: ibm_order = 1             ! degree of the polynomials that the transfer reproduces (1 or 2)
+  real(rp)          , protected :: ibm_dilation = -1.        ! width of the kernel in grid spacings (default: 1; 1.1 if order 2)
   !
   type ibm_comp
     !
@@ -71,6 +73,7 @@ module mod_ibm
     real(rp), allocatable, dimension(:) :: aval,dinv
     !
     real(rp), allocatable, dimension(:) :: y ! marker coefficients (all markers)
+    real(rp), allocatable, dimension(:) :: f ! marker coefficients per unit time of the last substep
   end type ibm_comp
   type(ibm_comp), target, dimension(3) :: c
   !
@@ -88,7 +91,7 @@ module mod_ibm
     character(len=255)  :: input_file
     character(len=1024) :: c_iomsg
     integer :: iunit,ierr_io
-    namelist /ibm/ is_ibm,ibm_file,ibm_rtol,ibm_maxit,ibm_niter
+    namelist /ibm/ is_ibm,ibm_file,ibm_rtol,ibm_maxit,ibm_niter,ibm_order,ibm_dilation
     !
     input_file = 'input.nml'
     if(command_argument_count() == 1) call get_command_argument(1,input_file)
@@ -102,6 +105,11 @@ module mod_ibm
       call abortit
     end if
     if(.not.is_ibm) ibm_niter = 1
+    if(ibm_dilation < 0.) ibm_dilation = merge(1.1_rp,1._rp,ibm_order == 2)
+    if(all(ibm_order /= [1,2]) .or. ibm_dilation < 1. .or. ibm_dilation > 4._rp/3._rp) then
+      if(myid == 0) print*, 'ERROR: `ibm_order` must be 1 or 2, and `ibm_dilation` between 1 and 4/3.'
+      call abortit
+    end if
   end subroutine read_ibm_input
   !
   subroutine init_ibm(ng,lo,hi,l,dl,zc_g,zf_g,dzc_g,dzf_g,nh_g,is_periodic,is_incompatible)
@@ -202,8 +210,9 @@ module mod_ibm
     !
     do ic=1,3
       call assemble(ic,ng,lo,hi,dl,zc_g,zf_g,dzc_g,dzf_g,nh_g,is_periodic,na,ia(1:na),aidx,xm,c(ic))
-      allocate(c(ic)%y(nm))
+      allocate(c(ic)%y(nm),c(ic)%f(nm))
       c(ic)%y(:) = 0.
+      c(ic)%f(:) = 0.
     end do
     allocate(b(nm),r(nm),z(nm),p(nm),s_p(nm),buf(nm))
     b(:) = 0.; r(:) = 0.; z(:) = 0.; p(:) = 0.; s_p(:) = 0.; buf(:) = 0.
@@ -212,7 +221,7 @@ module mod_ibm
     do ic=1,3
       !$acc enter data copyin(c(ic)%me,c(ic)%iptr,c(ic)%ii,c(ic)%ij,c(ic)%ik,c(ic)%wi)
       !$acc enter data copyin(c(ic)%ni,c(ic)%nj,c(ic)%nk,c(ic)%sptr,c(ic)%sm,c(ic)%ws)
-      !$acc enter data copyin(c(ic)%aptr,c(ic)%acol,c(ic)%aval,c(ic)%dinv,c(ic)%y)
+      !$acc enter data copyin(c(ic)%aptr,c(ic)%acol,c(ic)%aval,c(ic)%dinv,c(ic)%y,c(ic)%f)
     end do
     if(myid == 0) then
       print*, '*** Immersed boundary ***'
@@ -250,16 +259,19 @@ module mod_ibm
     integer , dimension(nc,3) :: idx
     real(rp), dimension(ns)   :: w_s,v_s
     logical  :: is_ok,is_local
+    real(rp) :: err,err_max
     !
     ! weights of all the markers near this task, over their whole support (global nodes)
     !
     allocate(id(ns*na),w(ns*na),vol(ns*na),perm(ns*na))
+    err_max = 0.
     do a=1,na
-      call cmpt_weights(ic,ng,dl,zc_g,zf_g,dzc_g,dzf_g,nh_g,is_periodic,xm(:,ia(a)),idx,w_s,v_s,is_ok)
+      call cmpt_weights(ic,ng,dl,zc_g,zf_g,dzc_g,dzf_g,nh_g,is_periodic,xm(:,ia(a)),idx,w_s,v_s,is_ok,err)
       if(.not.is_ok) then
         print*, 'ERROR: the support of marker #',ia(a),' has too few grid nodes (marker too close to a boundary?).'
         call abortit
       end if
+      err_max = max(err_max,err)
       do k=1,nc
         do j=1,nc
           do i=1,nc
@@ -274,6 +286,13 @@ module mod_ibm
         end do
       end do
     end do
+    !
+    ! the weights of each marker must sum to one and have no first moment
+    !
+    if(err_max > 1.e-8_rp) then
+      print*, 'ERROR: the transfer weights of the immersed-boundary method do not reproduce linear fields: ',err_max
+      call abortit
+    end if
     if(na > 0) call sort_perm(id,perm,1,ns*na)
     !
     ! first entry of each node in the sorted list (`first(e)`: start of the run that the sorted entry e belongs to)
@@ -462,7 +481,7 @@ module mod_ibm
     end subroutine grow_r
   end subroutine assemble
   !
-  subroutine cmpt_weights(ic,ng,dl,zc_g,zf_g,dzc_g,dzf_g,nh_g,is_periodic,x,idx,w,vol,is_ok)
+  subroutine cmpt_weights(ic,ng,dl,zc_g,zf_g,dzc_g,dzf_g,nh_g,is_periodic,x,idx,w,vol,is_ok,err)
     !
     ! interpolation weights of a marker at `x` for velocity component `ic`: indices of the
     ! nodes of the support along each direction, weights and volumes of its nc**3 nodes
@@ -477,10 +496,17 @@ module mod_ibm
     integer , intent(out), dimension(nc,3) :: idx
     real(rp), intent(out), dimension(ns)   :: w,vol
     logical , intent(out) :: is_ok
+    real(rp), intent(out) :: err ! largest violation of the reproducing conditions
     real(rp), dimension(nc,3) :: phi,xi
-    real(rp), dimension(nc)   :: zn,zvol
-    real(rp), dimension(4,4)  :: mm
-    real(rp), dimension(4)    :: pb,aa
+    integer , parameter :: nb = 10 ! 1, x, y, z, xy, yz, zx, xx, yy, zz
+    integer , parameter, dimension(2,nb) :: bdir = reshape([0,0, 1,0, 2,0, 3,0, 1,2, 2,3, 3,1, 1,1, 2,2, 3,3],[2,nb])
+    real(rp), dimension(nb)    :: mom
+    real(rp), dimension(nc)    :: zn,zvol
+    real(rp), dimension(nb,nb) :: mm,mm0
+    real(rp), dimension(nb)    :: pb,aa
+    logical , dimension(nb)    :: is_act
+    integer , dimension(3)     :: nnod
+    integer  :: iord,ib
     real(rp) :: hz,mw
     integer  :: idir,q,raw,base,i,j,k,k0,kmax,n1,n2
     logical  :: is_face
@@ -501,7 +527,7 @@ module mod_ibm
         else
           xi(q,idir) = raw - 0.5_rp - x(idir)/dl(idir)
         end if
-        phi(q,idir) = roma(xi(q,idir))
+        phi(q,idir) = roma(xi(q,idir)/ibm_dilation)
         if(is_periodic(idir)) then
           idx(q,idir) = modulo(raw-1,ng(idir)) + 1
         else
@@ -542,39 +568,84 @@ module mod_ibm
     hz = maxval(abs(zn(2:nc)-zn(1:nc-1)))
     do q=1,nc
       xi(q,3)  = (zn(q)-x(3))/hz
-      phi(q,3) = phi(q,3)*roma(xi(q,3))
+      phi(q,3) = phi(q,3)*roma(xi(q,3)/ibm_dilation)
     end do
     !
-    ! correction of the kernel that reproduces linear fields: W = (p.a)*phi*V, with M a = e_1
-    ! and M the moment matrix of the basis p = (1,xi_x,xi_y,xi_z)
+    ! correction of the kernel that reproduces polynomials up to degree `ibm_order`: W = (p.a)*phi*V,
+    ! with M a = e_1 and M the moment matrix of the basis p (Liu et al., 1995; Pinelli et al., 2010)
     !
-    mm(:,:) = 0.
+    mm0(:,:) = 0.
     do k=1,nc
       do j=1,nc
         do i=1,nc
           q = i + nc*((j-1) + nc*(k-1))
           vol(q) = dl(1)*dl(2)*zvol(k)
           mw = phi(i,1)*phi(j,2)*phi(k,3)*vol(q)
-          pb(:) = [1._rp,xi(i,1),xi(j,2),xi(k,3)]
-          do n2=1,4
-            do n1=1,4
-              mm(n1,n2) = mm(n1,n2) + mw*pb(n1)*pb(n2)
+          if(mw == 0.) cycle
+          pb(:) = basis(xi(i,1),xi(j,2),xi(k,3))
+          do n2=1,nb
+            do n1=1,nb
+              mm0(n1,n2) = mm0(n1,n2) + mw*pb(n1)*pb(n2)
             end do
           end do
         end do
       end do
     end do
-    call solve4(mm,aa,is_ok)
+    !
+    ! a direction with too few nodes left in the support (e.g., a marker close to a wall)
+    ! cannot carry all the terms: one node carries no gradient, two nodes no curvature;
+    ! if the system is still singular, the degree is lowered
+    !
+    do idir=1,3
+      nnod(idir) = count(abs(phi(:,idir)) > 1.e-10_rp)
+    end do
+    err = huge(1._rp)
+    do iord=ibm_order,1,-1
+      is_act(:) = .true.
+      do ib=2,nb
+        if(ib > 4 .and. iord < 2) is_act(ib) = .false.
+        do n1=1,2
+          idir = bdir(n1,ib)
+          if(idir == 0) cycle
+          if(nnod(idir) < 2) is_act(ib) = .false.
+        end do
+        if(ib > 7) then
+          if(nnod(bdir(1,ib)) < 3) is_act(ib) = .false.
+        end if
+      end do
+      mm(:,:) = mm0(:,:)
+      do ib=1,nb
+        if(.not.is_act(ib)) then
+          mm(ib,:) = 0.
+          mm(:,ib) = 0.
+          mm(ib,ib) = mm0(1,1)
+        end if
+      end do
+      call solven(mm,aa,is_ok)
+      if(is_ok) exit
+    end do
     if(.not.is_ok) return
+    mom(:) = 0.
     do k=1,nc
       do j=1,nc
         do i=1,nc
           q = i + nc*((j-1) + nc*(k-1))
-          w(q) = (aa(1) + aa(2)*xi(i,1) + aa(3)*xi(j,2) + aa(4)*xi(k,3))*phi(i,1)*phi(j,2)*phi(k,3)*vol(q)
+          pb(:) = basis(xi(i,1),xi(j,2),xi(k,3))
+          w(q)  = sum(aa(:)*pb(:))*phi(i,1)*phi(j,2)*phi(k,3)*vol(q)
+          mom(:) = mom(:) + w(q)*pb(:)
         end do
       end do
     end do
+    err = abs(mom(1)-1._rp)
+    do ib=2,nb
+      if(is_act(ib)) err = max(err,abs(mom(ib)))
+    end do
   contains
+    pure function basis(x,y,z) result(pb)
+      real(rp), intent(in) :: x,y,z
+      real(rp), dimension(nb) :: pb
+      pb(:) = [1._rp,x,y,z,x*y,y*z,z*x,x*x,y*y,z*z]
+    end function basis
     pure real(rp) function roma(q)
       !
       ! Roma, Peskin & Berger, J. Comput. Phys. 153, 509-534 (1999)
@@ -590,23 +661,40 @@ module mod_ibm
         roma = 0._rp
       end if
     end function roma
-    subroutine solve4(m,a,is_ok)
+    subroutine solven(m,a,is_ok)
       !
-      ! solves m a = (1,0,0,0) by Gaussian elimination with partial pivoting
+      ! solves m a = (1,0,...,0) by Gaussian elimination with partial pivoting
       !
-      real(rp), intent(inout), dimension(4,4) :: m
-      real(rp), intent(out  ), dimension(4)   :: a
+      real(rp), intent(inout), dimension(nb,nb) :: m
+      real(rp), intent(out  ), dimension(nb)    :: a
       logical , intent(out  ) :: is_ok
-      real(rp), dimension(4) :: rhs,tmp
-      real(rp) :: fac,scale,t
+      real(rp), dimension(nb) :: rhs,tmp
+      real(rp) :: fac,t
       integer  :: i,j,ip
-      rhs(:) = [1._rp,0._rp,0._rp,0._rp]
-      scale  = maxval(abs(m))
-      is_ok  = scale > 0.
+      rhs(:) = 0.
+      rhs(1) = 1.
+      is_ok  = maxval(abs(m)) > 0.
       if(.not.is_ok) return
-      do i=1,4
-        ip = i - 1 + maxloc(abs(m(i:4,i)),1)
-        if(abs(m(ip,i)) < 1.e-12_rp*scale) then
+      !
+      ! (rows and columns are scaled with the diagonal, to tell a singular matrix from small entries)
+      !
+      do i=1,nb
+        tmp(i) = sqrt(abs(m(i,i)))
+        if(tmp(i) == 0.) then
+          is_ok = .false.
+          return
+        end if
+      end do
+      do j=1,nb
+        do i=1,nb
+          m(i,j) = m(i,j)/(tmp(i)*tmp(j))
+        end do
+      end do
+      rhs(1) = rhs(1)/tmp(1)
+      a(:) = tmp(:) ! (kept to scale the solution back)
+      do i=1,nb
+        ip = i - 1 + maxloc(abs(m(i:nb,i)),1)
+        if(abs(m(ip,i)) < 1.e-9_rp) then
           is_ok = .false.
           return
         end if
@@ -614,16 +702,18 @@ module mod_ibm
           tmp(:) = m(i,:); m(i,:) = m(ip,:); m(ip,:) = tmp(:)
           t = rhs(i); rhs(i) = rhs(ip); rhs(ip) = t
         end if
-        do j=i+1,4
+        do j=i+1,nb
           fac = m(j,i)/m(i,i)
           m(j,:) = m(j,:) - fac*m(i,:)
           rhs(j) = rhs(j) - fac*rhs(i)
         end do
       end do
-      do i=4,1,-1
-        a(i) = (rhs(i) - sum(m(i,i+1:4)*a(i+1:4)))/m(i,i)
+      tmp(:) = a(:)
+      do i=nb,1,-1
+        a(i) = (rhs(i) - sum(m(i,i+1:nb)*a(i+1:nb)))/m(i,i)
       end do
-    end subroutine solve4
+      a(:) = a(:)/tmp(:)
+    end subroutine solven
   end subroutine cmpt_weights
   !
   recursive subroutine sort_perm(key,perm,ilo,ihi)
@@ -726,11 +816,11 @@ module mod_ibm
     real(rp) :: s,bnorm,res,rz,rz_new,psp,alpha,beta
     integer  :: m,g,e
     !
+    !$acc wait(1)
     bnorm = 0._rp
     res   = 0._rp
     rz    = 0._rp
-    !$acc data copy(bnorm,res,rz) async(1)
-    !$acc parallel loop default(present) private(g,s) reduction(+:bnorm,res,rz) async(1)
+    !$acc parallel loop default(present) private(g,s) reduction(+:bnorm,res,rz)
     !$OMP PARALLEL DO   DEFAULT(shared)  PRIVATE(g,s) REDUCTION(+:bnorm,res,rz)
     do m=1,no
       g = own(m)
@@ -746,8 +836,6 @@ module mod_ibm
       res   = res   + r(g)**2
       rz    = rz    + r(g)*z(g)
     end do
-    !$acc end data
-    !$acc wait(1)
     call MPI_ALLREDUCE(MPI_IN_PLACE,bnorm,1,MPI_REAL_RP,MPI_SUM,MPI_COMM_WORLD,ierr)
     call MPI_ALLREDUCE(MPI_IN_PLACE,res  ,1,MPI_REAL_RP,MPI_SUM,MPI_COMM_WORLD,ierr)
     call MPI_ALLREDUCE(MPI_IN_PLACE,rz   ,1,MPI_REAL_RP,MPI_SUM,MPI_COMM_WORLD,ierr)
@@ -759,8 +847,7 @@ module mod_ibm
     do while(res > ibm_rtol**2*bnorm .and. bnorm > nm*1.e-30_rp .and. iters < ibm_maxit .and. rz > 0._rp)
       iters = iters + 1
       psp = 0._rp
-      !$acc data copy(psp) async(1)
-      !$acc parallel loop default(present) private(g,s) reduction(+:psp) async(1)
+      !$acc parallel loop default(present) private(g,s) reduction(+:psp)
       !$OMP PARALLEL DO   DEFAULT(shared)  PRIVATE(g,s) REDUCTION(+:psp)
       do m=1,no
         g = own(m)
@@ -772,14 +859,11 @@ module mod_ibm
         s_p(g) = s
         psp   = psp + p(g)*s
       end do
-      !$acc end data
-      !$acc wait(1)
       call MPI_ALLREDUCE(MPI_IN_PLACE,psp,1,MPI_REAL_RP,MPI_SUM,MPI_COMM_WORLD,ierr)
       alpha  = rz/psp
       res    = 0._rp
       rz_new = 0._rp
-      !$acc data copy(res,rz_new) async(1)
-      !$acc parallel loop default(present) private(g) reduction(+:res,rz_new) async(1)
+      !$acc parallel loop default(present) private(g) reduction(+:res,rz_new)
       !$OMP PARALLEL DO   DEFAULT(shared)  PRIVATE(g) REDUCTION(+:res,rz_new)
       do m=1,no
         g = own(m)
@@ -789,13 +873,11 @@ module mod_ibm
         res    = res    + r(g)**2
         rz_new = rz_new + r(g)*z(g)
       end do
-      !$acc end data
-      !$acc wait(1)
       call MPI_ALLREDUCE(MPI_IN_PLACE,res   ,1,MPI_REAL_RP,MPI_SUM,MPI_COMM_WORLD,ierr)
       call MPI_ALLREDUCE(MPI_IN_PLACE,rz_new,1,MPI_REAL_RP,MPI_SUM,MPI_COMM_WORLD,ierr)
       beta = rz_new/rz
       rz   = rz_new
-      !$acc parallel loop default(present) private(g) async(1)
+      !$acc parallel loop default(present) private(g)
       !$OMP PARALLEL DO   DEFAULT(shared)  PRIVATE(g)
       do m=1,no
         g = own(m)
@@ -829,20 +911,40 @@ module mod_ibm
     end do
   end subroutine spread
   !
-  subroutine force_comp(ic,n,nh,fld)
+  subroutine force_comp(ic,n,nh,dtrk,isweep,fld)
     implicit none
-    integer , intent(in   ) :: ic,nh
+    integer , intent(in   ) :: ic,nh,isweep
+    real(rp), intent(in   ) :: dtrk
     integer , intent(in   ), dimension(3) :: n
     real(rp), intent(inout), dimension(1-nh:,1-nh:,1-nh:) :: fld
-    real(rp) :: s
-    integer  :: m
+    real(rp) :: s,fac
+    integer  :: m,iters
     call interp(n,nh,c(ic)%ne,c(ic)%me,c(ic)%iptr,c(ic)%ii,c(ic)%ij,c(ic)%ik,c(ic)%wi,fld,b)
     !$acc parallel loop default(present) async(1)
     !$OMP PARALLEL DO   DEFAULT(shared)
     do m=1,nm
       b(m) = -b(m)
     end do
-    call solve(c(ic)%aptr,c(ic)%acol,c(ic)%aval,c(ic)%dinv,c(ic)%y,ibm_iters(ic))
+    !
+    ! initial guess: the forcing of the previous substep, scaled with the length of this one;
+    ! further sweeps of the same substep are small corrections, and start from zero
+    !
+    fac = merge(dtrk,0._rp,isweep == 1)
+    !$acc parallel loop default(present) async(1)
+    !$OMP PARALLEL DO   DEFAULT(shared)
+    do m=1,nm
+      c(ic)%y(m) = fac*c(ic)%f(m)
+    end do
+    call solve(c(ic)%aptr,c(ic)%acol,c(ic)%aval,c(ic)%dinv,c(ic)%y,iters)
+    if(isweep == 1) then
+      ibm_iters(ic) = iters
+      fac = 1._rp/dtrk
+      !$acc parallel loop default(present) async(1)
+      !$OMP PARALLEL DO   DEFAULT(shared)
+      do m=1,nm
+        c(ic)%f(m) = fac*c(ic)%y(m)
+      end do
+    end if
     call spread(nh,c(ic)%nn,c(ic)%ni,c(ic)%nj,c(ic)%nk,c(ic)%sptr,c(ic)%sm,c(ic)%ws,c(ic)%y,fld)
     s = 0._rp
     !$acc data copy(s) async(1)
@@ -856,17 +958,18 @@ module mod_ibm
     impulse(ic) = impulse(ic) + s ! the weights of a marker sum to one: y is the momentum that it adds
   end subroutine force_comp
   !
-  subroutine ibm_force(n,nh,u,v,w)
+  subroutine ibm_force(n,nh,dtrk,isweep,u,v,w)
     !
     ! forces the velocity to vanish at the markers
     !
     implicit none
     integer , intent(in   ), dimension(3) :: n
-    integer , intent(in   )               :: nh
+    integer , intent(in   )               :: nh,isweep
+    real(rp), intent(in   )               :: dtrk
     real(rp), intent(inout), dimension(1-nh:,1-nh:,1-nh:) :: u,v,w
-    call force_comp(1,n,nh,u)
-    call force_comp(2,n,nh,v)
-    call force_comp(3,n,nh,w)
+    call force_comp(1,n,nh,dtrk,isweep,u)
+    call force_comp(2,n,nh,dtrk,isweep,v)
+    call force_comp(3,n,nh,dtrk,isweep,w)
   end subroutine ibm_force
   !
   subroutine ibm_slip(n,nh,u,v,w,slip_max,slip_rms)

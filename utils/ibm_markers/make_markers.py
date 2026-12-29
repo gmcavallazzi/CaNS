@@ -63,14 +63,47 @@ def prism(footprint, height, ds, base=0., is_roof=True):
         g = g[d > 0.5*ds]
     return np.concatenate([walls, np.c_[g, np.full(len(g), base + height)]])
 
-def box(center, size, height, ds, angle=0., base=0., is_roof=True, retract=0.):
+def fill_prism(footprint, height, ds, base=0.):
+    """markers inside of a vertical prism, on a lattice of spacing ds that stays ds away from its surface;
+    they keep the fluid inside of the body at rest"""
+    poly = np.asarray(footprint, dtype=float)
+    ring = np.concatenate([_segment(poly[i], poly[(i+1) % len(poly)], 0.5*ds) for i in range(len(poly))])
+    lo, hi = poly.min(axis=0), poly.max(axis=0)
+    gx = lo[0] + (np.arange(int(np.ceil((hi[0]-lo[0])/ds))) + 0.5)*ds
+    gy = lo[1] + (np.arange(int(np.ceil((hi[1]-lo[1])/ds))) + 0.5)*ds
+    g = np.array(np.meshgrid(gx, gy, indexing="ij")).reshape(2, -1).T
+    g = g[_inside(poly, g)]
+    if len(g):
+        d = np.min(np.linalg.norm(g[:, None, :] - ring[None, :, :], axis=2), axis=1)
+        g = g[d > 0.9*ds]
+    n = int(np.floor((height - ds)/ds))
+    if n < 1 or not len(g):
+        return np.zeros((0, 3))
+    z = base + height - ds - np.arange(n)*ds
+    return np.concatenate([np.c_[g, np.full(len(g), zz)] for zz in z])
+
+def box(center, size, height, ds, angle=0., base=0., is_roof=True, retract=0., is_filled=False):
     """box with horizontal sizes `size`, rotated by `angle` degrees about the vertical axis;
-    the markers are placed a distance `retract` inside of the surface"""
-    size, height = (size[0]-2*retract, size[1]-2*retract), height-retract
+    the markers are placed a distance `retract` inside of the surface.
+
+    the markers form a regular lattice that includes the edges and the corners of the box,
+    so that no two of them are closer than the spacing: markers closer than the grid
+    spacing make the forcing ill-conditioned (Pinelli et al., 2010)"""
+    sx, sy, h = size[0]-2*retract, size[1]-2*retract, height-retract
+    nx, ny, nz = (max(int(round(v/ds)), 1) for v in (sx, sy, h))
+    x = -0.5*sx + sx*np.arange(nx+1)/nx
+    y = -0.5*sy + sy*np.arange(ny+1)/ny
+    z = base + h*np.arange(1, nz+1)/nz  # from one spacing above the base up to the roof
+    X, Y, Z = (a.ravel() for a in np.meshgrid(x, y, z, indexing="ij"))
+    on_side = (np.isclose(np.abs(X), 0.5*sx)) | (np.isclose(np.abs(Y), 0.5*sy))
+    on_roof = np.isclose(Z, base + h)
+    keep = on_side | (on_roof & is_roof)
+    if is_filled:
+        keep[:] = True
     a = np.deg2rad(angle)
-    rot = np.array([[np.cos(a), -np.sin(a)], [np.sin(a), np.cos(a)]])
-    c = 0.5*np.array([[-size[0], -size[1]], [size[0], -size[1]], [size[0], size[1]], [-size[0], size[1]]])
-    return prism(c @ rot.T + np.asarray(center), height, ds, base, is_roof)
+    xr = center[0] + np.cos(a)*X[keep] - np.sin(a)*Y[keep]
+    yr = center[1] + np.sin(a)*X[keep] + np.cos(a)*Y[keep]
+    return np.c_[xr, yr, Z[keep]]
 
 def cylinder(center, radius, height, ds, base=0., is_roof=True, retract=0.):
     """vertical circular cylinder; the markers are placed a distance `retract` inside of the surface"""

@@ -550,7 +550,7 @@ program cans
       dpdl(:) = dpdl(:) + f(:)
       do iter=1,max(obst_niter,ibm_niter) ! one sweep, unless there are obstacles or immersed boundaries
         if(is_obstacles) call obst_enforce(n,nh_v,nh_g,dli,dzci,dzfi,u,v,w)
-        if(is_ibm) call ibm_force(n,nh_v,u,v,w)
+        if(is_ibm .and. iter <= ibm_niter) call ibm_force(n,nh_v,dtrk,iter,u,v,w)
         call bounduvw(cbcvel,n,nh_v,nh_g,bcvel,nb,is_bound,dl,dzc,dzf,u,v,w,.false.,-1)
         call fillps(n,nh_v,nh_p,nh_g,dli,dzfi,dtrki,u,v,w,pp)
         call updt_rhs_b(['c','c','c'],cbcpre,n,nh_p,is_bound,rhsbp%x,rhsbp%y,rhsbp%z,pp)
