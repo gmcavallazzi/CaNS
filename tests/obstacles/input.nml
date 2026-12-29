@@ -9,7 +9,7 @@ is_wallturb = F
 nstep = 3000, time_max = 100., tw_max = 0.1
 stop_type(1:3) = T, F, F
 restart = F, is_overwrite_save = T, nsaves_max = 0
-icheck = 10, iout0d = 100, iout1d = 3000, iout2d = 0, iout3d = 0, isave = 0
+icheck = 10, iout0d = 100, iout1d = 3000, iout2d = 0, iout3d = 0, isave = 3000
 cbcvel(0:1,1:3,1) = 'P','P',  'P','P',  'D','N'
 cbcvel(0:1,1:3,2) = 'P','P',  'P','P',  'D','N'
 cbcvel(0:1,1:3,3) = 'P','P',  'P','P',  'D','D'
@@ -22,6 +22,7 @@ bforce(1:3) = 1., 0., 0.
 is_forced(1:3) = F, F, F
 velf(1:3) = 0., 0., 0.
 dims(1:2) = 2, 2, ipencil_axis = 1
+nscal = 1
 /
 
 &cudecomp
@@ -33,4 +34,16 @@ cudecomp_h_comm_backend = 0, cudecomp_is_h_enable_nccl = T, cudecomp_is_h_enable
 is_obstacles = T
 obst_type = 'cubes'
 obst_h = 0.5, obst_n(1:2) = 1, 1, obst_layout = 'aligned'
+/
+
+&scalar
+iniscal(:)             = 'zer'
+alphai(:)              = 20.
+cbcscal(0:1,1:3,:)     = 'P','P',  'P','P',  'N','N'
+bcscal(0:1,1:3,:)      =  0.,0. ,   0.,0. ,   0.,0.
+/
+
+&scalar_sources
+nsources = 1
+src_iscal(1) = 1, src_boxes(:,1) = 0.,0.3,  0.2,0.8,  0.,0.4, src_rate(1) = 2.
 /
